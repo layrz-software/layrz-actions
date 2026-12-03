@@ -1,0 +1,498 @@
+name: 'Rust Checks'
+description: 'Run Rust formatting (rustfmt), linting (clippy), tests and an optional release build with cargo'
+author: 'Layrz'
+
+# Run this action AFTER `actions/checkout`. It never checks out code itself, so callers keep
+# control of submodules and tokens (for example a GitHub App token for a private submodule).
+#
+# Rust vocabulary for readers coming from Python/Go:
+#   * cargo          the build tool and package manager (like `uv` or `go`).
+#   * rustup         the toolchain installer (like `pyenv`/`uv python`); it installs `rustc`
+#                    (the compiler), `cargo` and optional components such as rustfmt/clippy.
+#   * rustfmt        the formatter, run as `cargo fmt` (like `ruff format` / `gofmt`).
+#   * clippy         the linter, run as `cargo clippy` (like `ruff check` / `golangci-lint`).
+#   * Cargo.lock     the exact dependency versions (like `uv.lock` / `go.sum`).
+#   * rust-toolchain.toml  a file in the repo that pins the compiler version and components,
+#                    so CI and every developer build with the same compiler.
+inputs:
+  working-directory:
+    description: 'Directory containing Cargo.toml (cargo commands run here)'
+    required: false
+    default: '.'
+  toolchain:
+    description: 'Rust toolchain to install (e.g. stable, 1.90.0, nightly). Empty = use the repo rust-toolchain.toml / rust-toolchain file, or stable when there is none'
+    required: false
+    default: ''
+  run-fmt:
+    description: 'Whether to check formatting with cargo fmt --all --check'
+    required: false
+    default: 'true'
+  run-clippy:
+    description: 'Whether to lint with cargo clippy'
+    required: false
+    default: 'true'
+  run-tests:
+    description: 'Whether to run cargo test'
+    required: false
+    default: 'true'
+  run-build:
+    description: 'Whether to run cargo build --release (off by default: callers usually build per architecture in a matrix)'
+    required: false
+    default: 'false'
+  locked:
+    description: 'Pass --locked to cargo so a stale Cargo.lock fails the build instead of being rewritten'
+    required: false
+    default: 'true'
+  workspace:
+    description: 'Pass --workspace to clippy, test and build (all members of a Cargo workspace)'
+    required: false
+    default: 'false'
+  all-features:
+    description: 'Pass --all-features to clippy, test and build'
+    required: false
+    default: 'false'
+  features:
+    description: 'Comma-separated cargo features to enable (--features), e.g. "tls,metrics"'
+    required: false
+    default: ''
+  clippy-args:
+    description: 'Extra arguments for cargo clippy (before the -- separator)'
+    required: false
+    default: '--all-targets'
+  deny-warnings:
+    description: 'Treat every clippy warning as an error (-D warnings)'
+    required: false
+    default: 'true'
+  test-args:
+    description: 'Extra arguments for the test run (e.g. "--lib" or "-- --nocapture"); passed to cargo test, or to cargo llvm-cov when coverage is on'
+    required: false
+    default: ''
+  build-args:
+    description: 'Extra arguments for cargo build --release (e.g. "--bin my-service")'
+    required: false
+    default: ''
+  install-protoc:
+    description: 'Install the protobuf compiler (protoc + well-known protos) for crates whose build.rs compiles .proto files (tonic/prost). On apt runners installs protobuf-compiler and libprotobuf-dev (the latter provides google/protobuf/*.proto, e.g. struct.proto); each is skipped when already present'
+    required: false
+    default: 'false'
+  apt-packages:
+    description: 'Space-separated extra apt packages to install (e.g. "libssl-dev pkg-config"). Already-installed packages are skipped'
+    required: false
+    default: ''
+  coverage:
+    description: 'Whether to collect coverage while running tests (cargo llvm-cov, lcov output). Only applies when run-tests is true; the tests then run once, under coverage, instead of plain cargo test'
+    required: false
+    default: 'true'
+  coverage-ignore-regex:
+    description: 'Regex of source file paths to leave out of the coverage report (cargo llvm-cov --ignore-filename-regex), e.g. "(src/bin/|generated)". Empty = nothing excluded'
+    required: false
+    default: ''
+  upload-artifact:
+    description: 'Whether to upload coverage artifact'
+    required: false
+    default: 'true'
+  artifact-name:
+    description: 'Name for the coverage artifact'
+    required: false
+    default: 'rust-coverage'
+  cache:
+    description: 'Whether to cache ~/.cargo and target/ with Swatinem/rust-cache'
+    required: false
+    default: 'true'
+  cache-key:
+    description: 'Extra suffix for the cache key (use it to separate caches of different jobs in the same repo)'
+    required: false
+    default: ''
+
+outputs:
+  rustc-version:
+    description: 'Version string of the rustc compiler that ran the checks'
+    value: ${{ steps.versions.outputs.rustc-version }}
+  cache-hit:
+    description: 'Whether the cargo cache was restored (true/false; empty when cache is disabled)'
+    value: ${{ steps.cache.outputs.cache-hit }}
+  coverage-path:
+    description: 'Path to the generated lcov.info coverage file'
+    value: ${{ steps.set-outputs.outputs.coverage-path }}
+  lcov-path:
+    description: 'Path to the lcov.info file'
+    value: ${{ steps.set-outputs.outputs.lcov-path }}
+  artifact-id:
+    description: 'ID of the uploaded artifact'
+    value: ${{ steps.upload-coverage.outputs.artifact-id }}
+  artifact-url:
+    description: 'URL of the uploaded artifact'
+    value: ${{ steps.upload-coverage.outputs.artifact-url }}
+
+runs:
+  using: 'composite'
+  steps:
+    # Everything here that needs a different command for apt vs. brew vs. "already present"
+    # is skipped when not requested, so self-hosted runners with tools preinstalled are fine.
+    - name: Install system packages
+      if: ${{ inputs.install-protoc == 'true' || inputs.apt-packages != '' }}
+      shell: bash
+      env:
+        INSTALL_PROTOC: ${{ inputs.install-protoc }}
+        APT_PACKAGES: ${{ inputs.apt-packages }}
+      run: |
+        set -euo pipefail
+
+        PACKAGES=()
+
+        # protoc: build.rs scripts of tonic/prost call it. `protobuf-compiler` ships the binary
+        # and `libprotobuf-dev` ships the Google well-known protos (google/protobuf/*.proto)
+        # that .proto files import. The two are checked separately: a protoc on PATH does not
+        # prove the well-known protos exist (a hand-installed binary may lack them), so
+        # libprotobuf-dev is still added unless struct.proto is already on disk.
+        if [ "$INSTALL_PROTOC" = "true" ]; then
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            if ! command -v protoc >/dev/null 2>&1; then brew install protobuf; fi
+          else
+            if command -v protoc >/dev/null 2>&1; then
+              echo "protoc already present: $(command -v protoc)"
+            else
+              PACKAGES+=(protobuf-compiler)
+            fi
+            if [ -f /usr/include/google/protobuf/struct.proto ]; then
+              echo "protobuf well-known protos already present"
+            else
+              PACKAGES+=(libprotobuf-dev)
+            fi
+          fi
+        fi
+
+        # Extra packages, split on whitespace into an array (no glob expansion).
+        set -f
+        read -r -a EXTRA <<< "$APT_PACKAGES"
+        set +f
+        PACKAGES+=("${EXTRA[@]}")
+
+        # Drop packages dpkg already knows about, so a prepared runner needs no root at all.
+        MISSING=()
+        for PACKAGE in "${PACKAGES[@]}"; do
+          if dpkg -s "$PACKAGE" >/dev/null 2>&1; then
+            echo "apt package already installed: $PACKAGE"
+          else
+            MISSING+=("$PACKAGE")
+          fi
+        done
+
+        if [ "${#MISSING[@]}" -eq 0 ]; then
+          exit 0
+        fi
+
+        if ! command -v apt-get >/dev/null 2>&1; then
+          echo "::error::apt-get is not available on this runner; cannot install: ${MISSING[*]}"
+          exit 1
+        fi
+
+        # GitHub-hosted runners run as a non-root user with passwordless sudo; containers and
+        # some self-hosted runners run as root without sudo installed.
+        SUDO=""
+        if [ "$(id -u)" -ne 0 ]; then
+          if command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          else
+            echo "::error::not root and sudo is missing; cannot install: ${MISSING[*]}"
+            exit 1
+          fi
+        fi
+
+        $SUDO apt-get update
+        $SUDO apt-get install -y --no-install-recommends "${MISSING[@]}"
+
+    # Installs the compiler through rustup (preinstalled on GitHub-hosted runners).
+    # Resolution order:
+    #   1. `toolchain` input set        -> install that one and force it with RUSTUP_TOOLCHAIN,
+    #                                      which takes priority over any rust-toolchain.toml.
+    #   2. rust-toolchain(.toml) found  -> `rustup toolchain install` with no arguments installs
+    #                                      exactly the channel, components and targets the file
+    #                                      declares (searched from the working directory upward).
+    #   3. neither                      -> the latest stable release.
+    # rustfmt and clippy are added as components when a check needs them and the chosen toolchain
+    # does not already include them.
+    - name: Setup Rust toolchain
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        RUN_FMT: ${{ inputs.run-fmt }}
+        RUN_CLIPPY: ${{ inputs.run-clippy }}
+        RUN_COVERAGE: ${{ inputs.run-tests == 'true' && inputs.coverage == 'true' }}
+      run: |
+        set -euo pipefail
+
+        # Self-hosted runners may have cargo installed but not on PATH for non-login shells.
+        if [ -d "$HOME/.cargo/bin" ]; then
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        fi
+
+        if ! command -v rustup >/dev/null 2>&1; then
+          echo "::error::rustup is not installed on this runner. Install it first (https://rustup.rs) or use a GitHub-hosted runner."
+          exit 1
+        fi
+
+        # Colored cargo output in the Actions log, unless the caller chose otherwise.
+        if [ -z "${CARGO_TERM_COLOR:-}" ]; then
+          echo "CARGO_TERM_COLOR=always" >> "$GITHUB_ENV"
+        fi
+
+        COMPONENTS=()
+        if [ "$RUN_FMT" = "true" ]; then COMPONENTS+=(rustfmt); fi
+        if [ "$RUN_CLIPPY" = "true" ]; then COMPONENTS+=(clippy); fi
+        # cargo-llvm-cov reads the compiler's profiling data with the LLVM tools shipped in
+        # this component.
+        if [ "$RUN_COVERAGE" = "true" ]; then COMPONENTS+=(llvm-tools-preview); fi
+
+        # Look for a toolchain file in the working directory and its parents (same search
+        # rustup does).
+        FOUND_FILE=""
+        DIR="$(pwd -P)"
+        while true; do
+          if [ -f "$DIR/rust-toolchain.toml" ] || [ -f "$DIR/rust-toolchain" ]; then
+            FOUND_FILE="$DIR"
+            break
+          fi
+          if [ "$DIR" = "/" ]; then break; fi
+          DIR="$(dirname "$DIR")"
+        done
+
+        if [ -n "$TOOLCHAIN" ]; then
+          echo "Using toolchain from the 'toolchain' input: $TOOLCHAIN"
+          ARGS=("$TOOLCHAIN" --profile minimal --no-self-update)
+          for COMPONENT in "${COMPONENTS[@]}"; do ARGS+=(--component "$COMPONENT"); done
+          rustup toolchain install "${ARGS[@]}"
+          echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+          export RUSTUP_TOOLCHAIN="$TOOLCHAIN"
+        elif [ -n "$FOUND_FILE" ]; then
+          echo "Using the toolchain pinned by the rust-toolchain file in $FOUND_FILE"
+          # Older rustup versions need `rustup show` to trigger the install from the file.
+          rustup toolchain install --no-self-update || rustup show active-toolchain
+        else
+          echo "No rust-toolchain file and no 'toolchain' input: using stable"
+          ARGS=(stable --profile minimal --no-self-update)
+          for COMPONENT in "${COMPONENTS[@]}"; do ARGS+=(--component "$COMPONENT"); done
+          rustup toolchain install "${ARGS[@]}"
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          export RUSTUP_TOOLCHAIN="stable"
+        fi
+
+        # A toolchain file may omit components; add what the requested checks need.
+        if [ "$RUN_FMT" = "true" ] && ! cargo fmt --version >/dev/null 2>&1; then
+          rustup component add rustfmt
+        fi
+        if [ "$RUN_CLIPPY" = "true" ] && ! cargo clippy --version >/dev/null 2>&1; then
+          rustup component add clippy
+        fi
+        if [ "$RUN_COVERAGE" = "true" ] && ! rustup component list --installed | grep -q '^llvm-tools'; then
+          rustup component add llvm-tools-preview
+        fi
+
+    # cargo-llvm-cov wraps `cargo test` and turns the compiler's coverage data into reports
+    # (like `pytest --cov` or `go test -coverprofile`). The prebuilt binary is downloaded
+    # instead of compiled with `cargo install`, which would take minutes on every run;
+    # taiki-e/install-action ships binaries for Linux x86_64/arm64 and macOS.
+    - name: Install cargo-llvm-cov
+      if: ${{ inputs.run-tests == 'true' && inputs.coverage == 'true' }}
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-llvm-cov
+
+    # The cache stores the cargo registry/git downloads (~/.cargo) and the compiled
+    # dependencies (target/), keyed by Cargo.lock, the compiler version and the runner
+    # OS/architecture. That is why x86_64 and arm64 jobs get separate caches automatically.
+    # It only stores dependencies, not the crate being built, so stale code never leaks in.
+    - name: Cache cargo
+      id: cache
+      if: ${{ inputs.cache == 'true' }}
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ inputs.working-directory }}
+        key: ${{ inputs.cache-key }}
+
+    # Builds the flags shared by clippy, test and build once, so the three steps cannot drift.
+    # Inputs reach the script through env (never interpolated into the script text).
+    - name: Resolve cargo flags
+      id: flags
+      shell: bash
+      env:
+        LOCKED: ${{ inputs.locked }}
+        WORKSPACE: ${{ inputs.workspace }}
+        ALL_FEATURES: ${{ inputs.all-features }}
+        FEATURES: ${{ inputs.features }}
+      run: |
+        set -euo pipefail
+
+        FLAGS=()
+
+        # --locked: fail if Cargo.lock is missing or would need changes, instead of silently
+        # rewriting it. CI then builds exactly the dependency versions that were committed
+        # (like `uv sync --frozen`).
+        if [ "$LOCKED" = "true" ]; then FLAGS+=(--locked); fi
+        if [ "$WORKSPACE" = "true" ]; then FLAGS+=(--workspace); fi
+        if [ "$ALL_FEATURES" = "true" ]; then FLAGS+=(--all-features); fi
+
+        # Cargo accepts comma- or space-separated feature lists; normalize to commas so the
+        # value stays a single word.
+        FEATURES="${FEATURES// /,}"
+        if [ -n "$FEATURES" ]; then FLAGS+=("--features=$FEATURES"); fi
+
+        echo "flags=${FLAGS[*]:-}" >> "$GITHUB_OUTPUT"
+
+    - name: Show tool versions
+      id: versions
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        RUN_FMT: ${{ inputs.run-fmt }}
+        RUN_CLIPPY: ${{ inputs.run-clippy }}
+        INSTALL_PROTOC: ${{ inputs.install-protoc }}
+      run: |
+        set -euo pipefail
+
+        echo "::group::Tool versions"
+        rustc -V
+        cargo -V
+        if [ "$RUN_FMT" = "true" ]; then rustfmt -V; fi
+        if [ "$RUN_CLIPPY" = "true" ]; then cargo clippy -V; fi
+        if [ "$INSTALL_PROTOC" = "true" ]; then protoc --version; fi
+        echo "::endgroup::"
+
+        echo "rustc-version=$(rustc -V)" >> "$GITHUB_OUTPUT"
+
+    - name: Check formatting (rustfmt)
+      if: ${{ inputs.run-fmt == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        # --all formats every package of the workspace; --check fails (exit 1) and prints a
+        # diff instead of rewriting files.
+        cargo fmt --all --check
+
+    - name: Lint (clippy)
+      if: ${{ inputs.run-clippy == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CARGO_FLAGS: ${{ steps.flags.outputs.flags }}
+        CLIPPY_ARGS: ${{ inputs.clippy-args }}
+        DENY_WARNINGS: ${{ inputs.deny-warnings }}
+      run: |
+        set -euo pipefail
+
+        set -f
+        read -r -a COMMON <<< "$CARGO_FLAGS"
+        read -r -a EXTRA <<< "$CLIPPY_ARGS"
+        set +f
+
+        CMD=(cargo clippy "${COMMON[@]}" "${EXTRA[@]}")
+
+        # Everything after `--` goes to the linter itself. `-D warnings` promotes every
+        # warning to an error: without it clippy only prints warnings and exits 0, so a
+        # lint regression would never fail the build and warnings pile up unnoticed.
+        if [ "$DENY_WARNINGS" = "true" ]; then
+          CMD+=(-- -D warnings)
+        fi
+
+        echo "+ ${CMD[*]}"
+        "${CMD[@]}"
+
+    # Without coverage: plain `cargo test`.
+    - name: Run tests
+      if: ${{ inputs.run-tests == 'true' && inputs.coverage != 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CARGO_FLAGS: ${{ steps.flags.outputs.flags }}
+        TEST_ARGS: ${{ inputs.test-args }}
+      run: |
+        set -euo pipefail
+
+        set -f
+        read -r -a COMMON <<< "$CARGO_FLAGS"
+        read -r -a EXTRA <<< "$TEST_ARGS"
+        set +f
+
+        CMD=(cargo test "${COMMON[@]}" "${EXTRA[@]}")
+        echo "+ ${CMD[*]}"
+        "${CMD[@]}"
+
+    # With coverage: the tests run ONCE, through `cargo llvm-cov`, which compiles with coverage
+    # instrumentation, runs the same test binaries `cargo test` would, and writes lcov.info
+    # (standard SF:/DA:/LF:/LH: records, the same format the other check actions upload).
+    # A failing test fails this step exactly like `cargo test`. The compiler flags the
+    # instrumentation needs are set by llvm-cov for this command only.
+    - name: Run tests with coverage
+      if: ${{ inputs.run-tests == 'true' && inputs.coverage == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CARGO_FLAGS: ${{ steps.flags.outputs.flags }}
+        TEST_ARGS: ${{ inputs.test-args }}
+        IGNORE_REGEX: ${{ inputs.coverage-ignore-regex }}
+      run: |
+        set -euo pipefail
+
+        set -f
+        read -r -a COMMON <<< "$CARGO_FLAGS"
+        read -r -a EXTRA <<< "$TEST_ARGS"
+        set +f
+
+        # Excluded paths (generated code, lab binaries) are dropped from the report only; the
+        # code is still compiled and tested. Regex is one argument, never word-split.
+        IGNORE=()
+        if [ -n "$IGNORE_REGEX" ]; then
+          IGNORE=(--ignore-filename-regex "$IGNORE_REGEX")
+        fi
+
+        CMD=(cargo llvm-cov "${COMMON[@]}" --lcov --output-path lcov.info "${IGNORE[@]}" "${EXTRA[@]}")
+        echo "+ ${CMD[*]}"
+        "${CMD[@]}"
+
+        # Print the human-readable table in the log, reusing the data just collected
+        # (no second test run).
+        cargo llvm-cov report --summary-only "${IGNORE[@]}"
+
+    - name: Build (release)
+      if: ${{ inputs.run-build == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CARGO_FLAGS: ${{ steps.flags.outputs.flags }}
+        BUILD_ARGS: ${{ inputs.build-args }}
+      run: |
+        set -euo pipefail
+
+        set -f
+        read -r -a COMMON <<< "$CARGO_FLAGS"
+        read -r -a EXTRA <<< "$BUILD_ARGS"
+        set +f
+
+        # --release enables optimizations (like `go build` vs. a debug build): slower to
+        # compile, but it is what ships, so it proves the production binary builds.
+        CMD=(cargo build --release "${COMMON[@]}" "${EXTRA[@]}")
+        echo "+ ${CMD[*]}"
+        "${CMD[@]}"
+
+    - name: Set outputs
+      id: set-outputs
+      if: ${{ inputs.run-tests == 'true' && inputs.coverage == 'true' }}
+      shell: bash
+      env:
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        echo "coverage-path=$WORKING_DIRECTORY/lcov.info" >> "$GITHUB_OUTPUT"
+        echo "lcov-path=$WORKING_DIRECTORY/lcov.info" >> "$GITHUB_OUTPUT"
+
+    - name: Upload coverage artifact
+      id: upload-coverage
+      if: ${{ inputs.run-tests == 'true' && inputs.coverage == 'true' && inputs.upload-artifact == 'true' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.working-directory }}/lcov.info
+        retention-days: 1
