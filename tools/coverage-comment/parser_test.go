@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -128,5 +129,83 @@ end_of_record`
 	data = parseLcov("/nonexistent/path/file.info", "Swift", "🍎")
 	if data.Available {
 		t.Errorf("expected Available=false for missing file, got true")
+	}
+}
+
+// TestParseLcovRust parses the lcov layout produced by `cargo llvm-cov --lcov`, which also has
+// FN/FNDA/FNF/FNH/BRF/BRH/LF/LH records and per-line hit counts above 1. Only DA records count.
+func TestParseLcovRust(t *testing.T) {
+	rustLcov := `SF:/work/src/lib.rs
+FN:10,_RNvCs_7covdemo8untested
+FNDA:0,_RNvCs_7covdemo8untested
+FNF:1
+FNH:0
+DA:1,2
+DA:2,2
+DA:3,1
+DA:10,0
+BRF:0
+BRH:0
+LF:4
+LH:3
+end_of_record
+`
+	path := filepath.Join(t.TempDir(), "lcov.info")
+	if err := os.WriteFile(path, []byte(rustLcov), 0644); err != nil {
+		t.Fatalf("failed to write rust lcov: %v", err)
+	}
+
+	data := parseLcov(path, "Rust", "🦀")
+	if !data.Available || data.LinesHit != 3 || data.LinesTotal != 4 || data.Pct != 75.0 {
+		t.Errorf("unexpected rust coverage: %+v", data)
+	}
+}
+
+// TestBuildReportRust checks the Rust section of the PR comment.
+func TestBuildReportRust(t *testing.T) {
+	report := buildReport([]CoverageData{{Language: "Rust", Icon: "🦀", Pct: 75.0, LinesHit: 3, LinesTotal: 4, Available: true}})
+	for _, want := range []string{"### 🦀 Rust", "**75.0%**", "| Lines covered | 3 / 4 |", "| Lines missing | 1 |"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report is missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// TestParseLcovRustMultiFile uses a hand-written sample in the record layout `cargo llvm-cov
+// --lcov` emits (TN/SF/FN/FNDA/FNF/FNH/DA/LF/LH/end_of_record), with several files, one of them
+// without any covered line. Totals must be summed across files.
+func TestParseLcovRustMultiFile(t *testing.T) {
+	sample := `TN:
+SF:/work/src/lib.rs
+FN:3,_RNvCs_4demo3foo
+FNDA:4,_RNvCs_4demo3foo
+FNF:1
+FNH:1
+DA:3,4
+DA:4,4
+DA:5,0
+LF:3
+LH:2
+end_of_record
+TN:
+SF:/work/src/unused.rs
+FN:1,_RNvCs_4demo6unused
+FNDA:0,_RNvCs_4demo6unused
+FNF:1
+FNH:0
+DA:1,0
+DA:2,0
+LF:2
+LH:0
+end_of_record
+`
+	path := filepath.Join(t.TempDir(), "lcov.info")
+	if err := os.WriteFile(path, []byte(sample), 0644); err != nil {
+		t.Fatalf("failed to write sample: %v", err)
+	}
+
+	data := parseLcov(path, "Rust", "🦀")
+	if !data.Available || data.LinesHit != 2 || data.LinesTotal != 5 || data.Pct != 40.0 {
+		t.Errorf("expected 2/5 lines (40%%), got %+v", data)
 	}
 }

@@ -50,6 +50,12 @@ func main() {
 			threshold: env.Float("PYTHON_THRESHOLD", defaultThreshold),
 		},
 		{
+			name:      "Rust",
+			icon:      "🦀",
+			lcovPath:  os.Getenv("RUST_LCOV_PATH"),
+			threshold: env.Float("RUST_THRESHOLD", defaultThreshold),
+		},
+		{
 			name:      "Swift",
 			icon:      "🍎",
 			lcovPath:  os.Getenv("SWIFT_LCOV_PATH"),
@@ -63,6 +69,7 @@ func main() {
 		"Go":             "ENABLE_GO",
 		"Kotlin/Android": "ENABLE_KOTLIN",
 		"Python":         "ENABLE_PYTHON",
+		"Rust":           "ENABLE_RUST",
 		"Swift":          "ENABLE_SWIFT",
 	}
 

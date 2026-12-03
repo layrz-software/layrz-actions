@@ -23,6 +23,10 @@ inputs:
     description: 'Enable Kotlin/Android (JaCoCo) coverage check'
     required: false
     default: 'false'
+  enable-rust:
+    description: 'Enable Rust coverage check'
+    required: false
+    default: 'false'
   enable-swift:
     description: 'Enable Swift coverage check'
     required: false
@@ -71,10 +75,18 @@ inputs:
     description: 'Minimum coverage percentage for Kotlin/Android (overrides threshold)'
     required: false
     default: ''
+  rust-coverage-path:
+    description: 'Path to Rust lcov.info file'
+    required: false
+    default: 'rust-coverage/lcov.info'
   swift-coverage-path:
     description: 'Path to Swift lcov.info file'
     required: false
     default: 'swift-coverage/lcov.info'
+  rust-threshold:
+    description: 'Minimum coverage percentage for Rust (overrides threshold)'
+    required: false
+    default: ''
   swift-threshold:
     description: 'Minimum coverage percentage for Swift (overrides threshold)'
     required: false
@@ -111,6 +123,9 @@ runs:
         ENABLE_KOTLIN: ${{ inputs.enable-kotlin }}
         KOTLIN_JACOCO_PATH: ${{ inputs.kotlin-coverage-path }}
         KOTLIN_THRESHOLD: ${{ inputs.kotlin-threshold }}
+        ENABLE_RUST: ${{ inputs.enable-rust }}
+        RUST_LCOV_PATH: ${{ inputs.rust-coverage-path }}
+        RUST_THRESHOLD: ${{ inputs.rust-threshold }}
         ENABLE_SWIFT: ${{ inputs.enable-swift }}
         SWIFT_LCOV_PATH: ${{ inputs.swift-coverage-path }}
         SWIFT_THRESHOLD: ${{ inputs.swift-threshold }}

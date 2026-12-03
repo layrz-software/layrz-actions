@@ -130,3 +130,95 @@ end_of_record`
 		t.Errorf("expected Available=false for missing file, got true")
 	}
 }
+
+// TestParseLcovRust parses the lcov layout produced by `cargo llvm-cov --lcov`, which also has
+// FN/FNDA/FNF/FNH/BRF/BRH/LF/LH records and per-line hit counts above 1. Only DA records count.
+func TestParseLcovRust(t *testing.T) {
+	rustLcov := `SF:/work/src/lib.rs
+FN:21,_RNvNtCs_7covdemo5testss_4adds
+FN:10,_RNvCs_7covdemo8untested
+FN:1,_RNvCs_7covdemo6tested
+FNDA:1,_RNvNtCs_7covdemo5testss_4adds
+FNDA:0,_RNvCs_7covdemo8untested
+FNDA:2,_RNvCs_7covdemo6tested
+FNF:3
+FNH:2
+DA:1,2
+DA:2,2
+DA:3,2
+DA:4,1
+DA:6,1
+DA:8,2
+DA:10,0
+DA:11,0
+DA:12,0
+DA:13,0
+DA:14,0
+DA:21,1
+DA:22,1
+DA:23,1
+DA:24,1
+BRF:0
+BRH:0
+LF:15
+LH:10
+end_of_record
+`
+	path := filepath.Join(t.TempDir(), "lcov.info")
+	if err := os.WriteFile(path, []byte(rustLcov), 0644); err != nil {
+		t.Fatalf("failed to write rust lcov: %v", err)
+	}
+
+	data := parseLcov(path, "Rust", "🦀")
+	if !data.Available {
+		t.Fatalf("expected Available=true, got false")
+	}
+	if data.LinesHit != 10 || data.LinesTotal != 15 {
+		t.Errorf("expected 10/15 lines, got %d/%d", data.LinesHit, data.LinesTotal)
+	}
+	if data.Language != "Rust" || data.Icon != "🦀" {
+		t.Errorf("unexpected label %q %q", data.Language, data.Icon)
+	}
+	if got := data.Pct; got < 66.66 || got > 66.67 {
+		t.Errorf("expected Pct≈66.67, got %.4f", got)
+	}
+}
+
+// TestParseLcovRustMultiFile uses a hand-written sample in the record layout `cargo llvm-cov
+// --lcov` emits (TN/SF/FN/FNDA/FNF/FNH/DA/LF/LH/end_of_record), with several files, one of them
+// without any covered line. Totals must be summed across files.
+func TestParseLcovRustMultiFile(t *testing.T) {
+	sample := `TN:
+SF:/work/src/lib.rs
+FN:3,_RNvCs_4demo3foo
+FNDA:4,_RNvCs_4demo3foo
+FNF:1
+FNH:1
+DA:3,4
+DA:4,4
+DA:5,0
+LF:3
+LH:2
+end_of_record
+TN:
+SF:/work/src/unused.rs
+FN:1,_RNvCs_4demo6unused
+FNDA:0,_RNvCs_4demo6unused
+FNF:1
+FNH:0
+DA:1,0
+DA:2,0
+LF:2
+LH:0
+end_of_record
+`
+	path := filepath.Join(t.TempDir(), "lcov.info")
+	if err := os.WriteFile(path, []byte(sample), 0644); err != nil {
+		t.Fatalf("failed to write sample: %v", err)
+	}
+
+	data := parseLcov(path, "Rust", "🦀")
+	if !data.Available || data.LinesHit != 2 || data.LinesTotal != 5 || data.Pct != 40.0 {
+		t.Errorf("expected 2/5 lines (40%%), got %+v", data)
+	}
+}

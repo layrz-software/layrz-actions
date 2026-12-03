@@ -32,6 +32,9 @@ func main() {
 	if os.Getenv("ENABLE_KOTLIN") == "true" {
 		data = append(data, parseJacoco(os.Getenv("KOTLIN_JACOCO_PATH"), "Kotlin/Android", "🤖"))
 	}
+	if os.Getenv("ENABLE_RUST") == "true" {
+		data = append(data, parseLcov(os.Getenv("RUST_LCOV_PATH"), "Rust", "🦀"))
+	}
 	if os.Getenv("ENABLE_SWIFT") == "true" {
 		data = append(data, parseLcov(os.Getenv("SWIFT_LCOV_PATH"), "Swift", "🍎"))
 	}
