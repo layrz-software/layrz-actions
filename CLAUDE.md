@@ -69,7 +69,7 @@ When the following phrases are used, changes should be automatically committed a
 
 ### 2. Artifact Outputs for All Check Actions
 
-**Decision:** All check actions (check-python, check-dart, check-go) output artifact metadata.
+**Decision:** All check actions (check-python, check-dart, check-go, check-rust) output artifact metadata.
 
 **Outputs provided:**
 - `artifact-id` - GitHub artifact ID
@@ -200,6 +200,7 @@ git push origin v1 --force
       README.md
     check-dart/
     check-go/
+    check-rust/
     changelog/
     coverage-comment/
     docker-build/
@@ -265,6 +266,13 @@ CLAUDE.md               # This file
 - **Linter:** golangci-lint
 - **Coverage formats:** `coverage.out`, `coverage-summary.txt`
 - **Artifact name:** `go-coverage` (default)
+
+### Rust (check-rust)
+- **Toolchain:** rustup (`rust-toolchain.toml` if present, else `stable`)
+- **Tools:** rustfmt, clippy (`-D warnings`), `cargo test`, optional `cargo build --release`
+- **Coverage format:** `lcov.info` from `cargo llvm-cov` (run once instead of plain `cargo test`; tool installed with `taiki-e/install-action`)
+- **Artifact name:** `rust-coverage` (default)
+- **Reporting:** `coverage-comment` / `coverage-check` take `enable-rust` and `rust-coverage-path`
 
 ### Docker (docker-build)
 - **BuildKit:** Always enabled

@@ -23,7 +23,9 @@ Parse coverage files and post a unified coverage report comment to PR.
 | `enable-dart` | Enable Dart/Flutter coverage reporting | No | `false` |
 | `python-coverage-path` | Path to Python coverage.json file (must be downloaded first) | No | `python-coverage/coverage.json` |
 | `go-coverage-path` | Path to Go coverage-summary.txt file (must be downloaded first) | No | `go-coverage/coverage-summary.txt` |
+| `enable-rust` | Enable Rust coverage reporting | No | `false` |
 | `dart-coverage-path` | Path to Dart lcov.info file (must be downloaded first) | No | `flutter-coverage/lcov.info` |
+| `rust-coverage-path` | Path to Rust lcov.info file (from `check-rust`, must be downloaded first) | No | `rust-coverage/lcov.info` |
 | `github-token` | GitHub token for posting comments | No | `` |
 
 ## Outputs
@@ -38,6 +40,7 @@ This action does not have outputs. It posts a comment directly to the PR.
    - **Python**: Parses coverage.json for percentage and line metrics
    - **Go**: Extracts total coverage percentage from coverage-summary.txt
    - **Dart**: Uses pre-parsed lcov data
+   - **Rust**: Parses the `lcov.info` written by `check-rust` (`cargo llvm-cov`), counting `DA:` line records
 4. **Build unified report**: Creates a single markdown table with all coverage metrics
 5. **Post/update comment**: Creates or updates a PR comment with the coverage report
 

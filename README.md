@@ -35,12 +35,13 @@ jobs:
 | [check-go](/.github/actions/check-go) | Go linting (golangci-lint) and tests | [README](/.github/actions/check-go/README.md) |
 | [check-kotlin](/.github/actions/check-kotlin) | Kotlin linting (ktlint) and Gradle unit tests | [README](/.github/actions/check-kotlin/README.md) |
 | [check-swift](/.github/actions/check-swift) | Swift linting (SwiftLint) and XCTest tests | [README](/.github/actions/check-swift/README.md) |
+| [check-rust](/.github/actions/check-rust) | Rust formatting (rustfmt), linting (clippy), tests and optional release build with cargo | [README](/.github/actions/check-rust/README.md) |
 
 ### Coverage & Changelog
 
 | Action | Description | Documentation |
 |--------|-------------|---------------|
-| [coverage-comment](/.github/actions/coverage-comment) | Unified coverage reporting for Python, Go, Dart | [README](/.github/actions/coverage-comment/README.md) |
+| [coverage-comment](/.github/actions/coverage-comment) | Unified coverage reporting for Python, Go, Dart, C++, Kotlin, Rust, Swift | [README](/.github/actions/coverage-comment/README.md) |
 | [changelog](/.github/actions/changelog) | Auto-generate changelog for PRs and releases | [README](/.github/actions/changelog/README.md) |
 
 ### Docker
@@ -123,6 +124,26 @@ jobs:
       - uses: goldenm-software/layrz-actions/.github/actions/check-go@v1
         with:
           run-tests: true
+```
+
+### Rust Checks
+
+```yaml
+name: Rust Checks
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: layrz-software/layrz-actions/.github/actions/check-rust@v1
+        with:
+          install-protoc: true # only for crates that compile .proto files
 ```
 
 ### Kotlin/Android Checks
