@@ -11,6 +11,17 @@
 #
 # The CALLER workflow must grant `contents: write` and `pull-requests: write`;
 # a called workflow can never hold more permissions than its caller.
+#
+# Optional GitHub App token: when both `app-client-id` and `app-private-key`
+# are passed, a token is minted for the current repository and used instead of
+# GITHUB_TOKEN. An app token (with Workflows: write) can merge PRs that touch
+# `.github/workflows/`, and merges made with it trigger downstream workflows.
+# Because the caller runs on Dependabot-triggered events, the secrets must be
+# stored as Dependabot secrets (org or repo), not only as Actions secrets.
+#
+# Safety guards: auto-merge is only enabled when the repository allows it and
+# the base branch has required status checks; otherwise the job warns and exits
+# successfully without merging anything.
 name: Dependabot auto-merge
 
 on:
@@ -32,6 +43,17 @@ on:
           auto-merged.
         type: string
         default: 'main,next'
+    secrets:
+      app-client-id:
+        description: >-
+          GitHub App Client ID (org secret BOT_APP_ID). Optional; used together
+          with app-private-key.
+        required: false
+      app-private-key:
+        description: >-
+          GitHub App private key (org secret BOT_PRIVATE_KEY). Optional; used
+          together with app-client-id.
+        required: false
 
 jobs:
   automerge:
@@ -41,6 +63,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    env:
+      # Secrets cannot be read in step-level `if:`, so expose presence here.
+      HAS_APP: ${{ secrets.app-client-id != '' && secrets.app-private-key != '' }}
     steps:
       - name: Validate inputs
         env:
@@ -54,6 +79,16 @@ jobs:
               ;;
           esac
 
+      - name: Create GitHub App token
+        id: app-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
       - name: Fetch Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@v3
@@ -62,7 +97,8 @@ jobs:
 
       - name: Enable auto-merge
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
@@ -82,6 +118,12 @@ jobs:
             return 1
           }
 
+          if [ "$HAS_APP" = "true" ]; then
+            echo "Using GitHub App token."
+          else
+            echo "Using GITHUB_TOKEN (no GitHub App secrets provided)."
+          fi
+
           if in_list "$BASE_REF" "$EXCLUDED_BRANCHES"; then
             echo "Skipping: target branch '$BASE_REF' is excluded from auto-merge (excluded-branches: $EXCLUDED_BRANCHES)."
             exit 0
@@ -89,6 +131,33 @@ jobs:
 
           if ! in_list "$UPDATE_TYPE" "$ALLOWED_TYPES"; then
             echo "Skipping: update type '${UPDATE_TYPE:-unknown}' is not in the allowed list ($ALLOWED_TYPES). Manual review required."
+            exit 0
+          fi
+
+          # Guard: the repository must allow auto-merge.
+          allow_auto_merge="$(gh api "repos/$REPO" --jq .allow_auto_merge 2>/dev/null || true)"
+          if [ "$allow_auto_merge" != "true" ]; then
+            echo "::warning::Allow auto-merge is disabled for this repository; skipping"
+            exit 0
+          fi
+
+          # Guard: the base branch must require status checks, otherwise
+          # auto-merge would merge immediately without waiting for CI.
+          has_checks=false
+          rules_count="$(gh api "repos/$REPO/rules/branches/$BASE_REF" \
+            --jq '[.[] | select(.type == "required_status_checks")] | length' 2>/dev/null || echo 0)"
+          if [ "${rules_count:-0}" -gt 0 ]; then
+            has_checks=true
+          else
+            # Classic branch protection; 403/404 are tolerated (treated as none).
+            classic_count="$(gh api "repos/$REPO/branches/$BASE_REF/protection/required_status_checks" \
+              --jq '((.contexts // []) | length) + ((.checks // []) | length)' 2>/dev/null || echo 0)"
+            if [ "${classic_count:-0}" -gt 0 ]; then
+              has_checks=true
+            fi
+          fi
+          if [ "$has_checks" != "true" ]; then
+            echo "::warning::Base branch has no required status checks; auto-merge would merge without waiting for CI; skipping"
             exit 0
           fi
 
