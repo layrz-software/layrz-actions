@@ -54,7 +54,7 @@ jobs:
 
 | Workflow | Description |
 |----------|-------------|
-| [dependabot-automerge](#dependabot-auto-merge) | Enables GitHub auto-merge on Dependabot minor/patch PRs |
+| [dependabot-automerge](#dependabot-auto-merge) | Waits for CI and merges Dependabot minor/patch PRs |
 
 > These are the only reusable workflows (`on: workflow_call`) in this repo; everything else is a composite action. A workflow is required here because the Dependabot gate is a job-level `if`.
 
@@ -289,22 +289,9 @@ jobs:
 
 ### Dependabot Auto-Merge
 
-Reusable workflow that enables GitHub auto-merge on Dependabot PRs. Place this in the consumer repo as `.github/workflows/dependabot-automerge.yaml`.
+Reusable workflow that waits for a Dependabot PR's CI checks and merges it directly when everything passed. Place this in the consumer repo as `.github/workflows/dependabot-automerge.yaml`.
 
-Without a GitHub App (uses `GITHUB_TOKEN`):
-
-```yaml
-name: Dependabot auto-merge
-on: pull_request
-permissions:
-  contents: write
-  pull-requests: write
-jobs:
-  automerge:
-    uses: layrz-software/layrz-actions/.github/workflows/dependabot-automerge.yaml@v1
-```
-
-With a GitHub App token:
+It does **not** use GitHub native auto-merge (`gh pr merge --auto`), which only waits for *required* checks. The job polls the PR's checks itself, so it works whether or not the target branch requires checks, and it needs neither rulesets nor the repository's "Allow auto-merge" setting.
 
 ```yaml
 name: Dependabot auto-merge
@@ -312,6 +299,8 @@ on: pull_request
 permissions:
   contents: write
   pull-requests: write
+  checks: read
+  statuses: read
 jobs:
   automerge:
     uses: layrz-software/layrz-actions/.github/workflows/dependabot-automerge.yaml@v1
@@ -320,6 +309,8 @@ jobs:
       app-private-key: ${{ secrets.BOT_PRIVATE_KEY }}
 ```
 
+The `secrets:` block is optional (see below); without it `GITHUB_TOKEN` is used for the merge.
+
 Inputs (all optional):
 
 | Input | Default | Description |
@@ -327,6 +318,9 @@ Inputs (all optional):
 | `update-types` | `version-update:semver-minor,version-update:semver-patch` | Comma-separated `dependabot/fetch-metadata` update types allowed to auto-merge |
 | `merge-method` | `squash` | `squash`, `merge` or `rebase` (validated) |
 | `excluded-branches` | `main,next` | Comma-separated target (base) branches that are never auto-merged |
+| `checks-timeout-minutes` | `60` | Job time budget in minutes (minimum 10). GitHub expressions cannot do arithmetic, so the job `timeout-minutes` equals this value and checks are awaited for this value minus a 5 minute reserve, so the timeout is reported as a warning instead of a failure |
+| `poll-interval-seconds` | `30` | Seconds between check polls |
+| `require-checks` | `true` | If no checks other than this workflow's own appear within a ~2 minute grace period, skip with a warning instead of merging untested code. Set to `false` to merge anyway |
 
 Secrets (both optional; used only when both are provided):
 
@@ -335,31 +329,31 @@ Secrets (both optional; used only when both are provided):
 | `app-client-id` | GitHub App **Client ID** (org convention: `BOT_APP_ID`) |
 | `app-private-key` | GitHub App private key (org convention: `BOT_PRIVATE_KEY`) |
 
-When both are set, a token is minted with `actions/create-github-app-token@v3`, scoped to the current repository, and used for the API calls and `gh pr merge --auto`. Otherwise `GITHUB_TOKEN` is used. The log states which token type is used (never the token). Why use an app token:
-
-- It can merge PRs that modify `.github/workflows/` (the app needs **Workflows: write**); `GITHUB_TOKEN` cannot.
-- Merges done with an app token trigger downstream workflows (merges done with `GITHUB_TOKEN` do not).
-
 Behavior:
 
-- The job only runs when the PR author is `dependabot[bot]` (`github.event.pull_request.user.login`, not `github.actor`, so re-runs triggered by a human still work). Other PRs skip the job.
-- Auto-merge is intended for `development`-style branches. PRs targeting `main` or `next` (the default `excluded-branches`) are skipped with a log line and never merged by this workflow.
-- Major updates are never auto-merged by default; they are skipped with a log line.
+1. The job only runs when the PR author is `dependabot[bot]` (`github.event.pull_request.user.login`, not `github.actor`, so re-runs triggered by a human still work). Other PRs skip the job.
+2. PRs targeting an excluded branch (`main` and `next` by default) and update types outside `update-types` (major by default) are skipped with a log line.
+3. The job polls `gh pr checks` every `poll-interval-seconds`, logging periodic `Waiting: N pending of M checks (names)` lines.
+   - `pass` and `skipping` are OK, `pending` keeps waiting, `fail` or `cancel` stops immediately with a `::warning::` listing the failing checks.
+   - The workflow's own check is excluded, otherwise it would wait on itself: entries whose workflow name equals the caller workflow (`github.workflow`) or whose name ends in `automerge` (the reusable job shows up as `<caller job> / automerge`) are ignored.
+4. Before merging, the PR head SHA is re-read. If it moved (for example a Dependabot rebase) the run skips; a newer run handles the new commit. A `concurrency` group per PR also cancels the older waiting run.
+5. The merge is `gh pr merge --<merge-method> --match-head-commit <sha>`. If it fails (conflict, policy) a `::warning::` with the error is logged.
 
-Safety guards (run before enabling auto-merge; on failure the job emits a `::warning::` and exits successfully, it never fails):
+Every non-merge outcome (excluded branch, update type, failing checks, timeout, no checks, moved head, not mergeable) ends with a log line or warning and a **successful** job; the job never fails for those. Invalid inputs do fail it.
 
-1. **Allow auto-merge** must be enabled on the repository (`allow_auto_merge`), otherwise: `Allow auto-merge is disabled for this repository; skipping`.
-2. The base branch must have at least one `required_status_checks` rule (ruleset via `repos/{repo}/rules/branches/{branch}`) or classic branch protection with required checks (404/403 are tolerated), otherwise: `Base branch has no required status checks; auto-merge would merge without waiting for CI; skipping`.
+Tokens:
 
-Because of guard 2 it is safe to install the caller workflow before rulesets are ready: nothing is merged until required checks exist.
+- Checks are read with `GITHUB_TOKEN`, so the GitHub App needs no Checks or Statuses permissions.
+- When both secrets are set, a token is minted with `actions/create-github-app-token@v3` (scoped to the current repository, minted after the wait because installation tokens expire after 1 hour) and used **only for the merge**. Otherwise `GITHUB_TOKEN` merges. The log states which token type is used (never the token). Why use an app token:
+  - It can merge PRs that modify `.github/workflows/` (the app needs **Workflows: write**); `GITHUB_TOKEN` cannot.
+  - Merges done with an app token trigger downstream workflows (merges done with `GITHUB_TOKEN` do not).
 
-Prerequisites:
+Requirements:
 
-- The repo setting **Allow auto-merge** must be enabled.
-- The target branch must have required status checks (ruleset or branch protection), see the guards above.
-- The caller must grant `contents: write` and `pull-requests: write` (a called workflow cannot exceed its caller's permissions).
-- Using the app token: the secrets must exist as **Dependabot secrets** (org or repo), not only Actions secrets, because the caller runs on Dependabot-triggered events. The GitHub App needs **Pull requests: write**, **Contents: write** and **Workflows: write**, and must be installed on the repository.
+- The caller must grant `contents: write`, `pull-requests: write`, `checks: read` and `statuses: read` (a called workflow cannot exceed its caller's permissions).
+- Using the app token: the secrets must exist as **Dependabot secrets** (org or repo), not only Actions secrets, because the caller runs on Dependabot-triggered events. The GitHub App needs **Contents: write**, **Pull requests: write** and **Workflows: write**, and must be installed on the repository.
 - Without the app token, `GITHUB_TOKEN` cannot merge PRs that modify `.github/workflows/`; those stay manual.
+- Runner minutes: one job waits per Dependabot PR, bounded by `checks-timeout-minutes`.
 
 ## Versioning
 
