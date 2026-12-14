@@ -316,6 +316,7 @@ Inputs (all optional):
 | Input | Default | Description |
 |-------|---------|-------------|
 | `update-types` | `version-update:semver-minor,version-update:semver-patch` | Comma-separated `dependabot/fetch-metadata` update types allowed to auto-merge |
+| `major-update-ecosystems` | `github_actions` | Comma-separated Dependabot package ecosystems (as reported by `dependabot/fetch-metadata`, e.g. `github_actions`, `docker`, `go_modules`) whose **major** updates are auto-merged in addition to `update-types`. Matching is exact and case-sensitive on trimmed items; `-` and `_` are interchangeable (`github-actions` matches `github_actions`). Set to `''` to restore the old behavior (majors never merge unless listed in `update-types`) |
 | `merge-method` | `squash` | `squash`, `merge` or `rebase` (validated) |
 | `excluded-branches` | `main,next` | Comma-separated target (base) branches that are never auto-merged |
 | `checks-timeout-minutes` | `60` | Job time budget in minutes (minimum 10). GitHub expressions cannot do arithmetic, so the job `timeout-minutes` equals this value and checks are awaited for this value minus a 5 minute reserve, so the timeout is reported as a warning instead of a failure |
@@ -332,7 +333,11 @@ Secrets (both optional; used only when both are provided):
 Behavior:
 
 1. The job only runs when the PR author is `dependabot[bot]` (`github.event.pull_request.user.login`, not `github.actor`, so re-runs triggered by a human still work). Other PRs skip the job.
-2. PRs targeting an excluded branch (`main` and `next` by default) and update types outside `update-types` (major by default) are skipped with a log line.
+2. PRs targeting an excluded branch (`main` and `next` by default) are skipped with a log line. So are updates whose type is outside `update-types` (minor and patch by default), with one exception: **major updates of GitHub Actions dependencies are auto-merged** (`major-update-ecosystems` defaults to `github_actions`). Majors of every other ecosystem (Go modules, pip, Docker, ...) stay manual.
+   - Opt out with `major-update-ecosystems: ''`; extend with e.g. `major-update-ecosystems: github_actions,docker`.
+   - Why: action majors are usually runner/Node runtime bumps with unchanged inputs, and leaving them open blocks the batches behind them.
+   - Caveat: a major bump of an action is merged after the pull request's own checks only. If the repository's checks do not exercise the workflow that uses that action (for example a release workflow), the first real run happens after the merge.
+   - Grouped PRs: `fetch-metadata` reports the highest update type in the group, so a group containing a major counts as major. An empty or unexpected ecosystem never allows a major (fail safe, logged).
 3. The job polls `gh pr checks` every `poll-interval-seconds`, logging periodic `Waiting: N pending of M checks (names)` lines.
    - `pass` and `skipping` are OK, `pending` keeps waiting, `fail` or `cancel` stops immediately with a `::warning::` listing the failing checks.
    - "All checks finished" is only accepted after a 120 second settle period since the wait started, so checks from other workflows that register late are not missed. Failures still stop immediately.
