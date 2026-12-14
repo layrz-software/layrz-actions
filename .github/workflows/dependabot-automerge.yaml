@@ -1,27 +1,42 @@
-# Reusable workflow: enable GitHub auto-merge on Dependabot pull requests.
+# Reusable workflow: wait for a Dependabot PR's CI and merge it if all passed.
 #
 # Why a reusable workflow (and not a composite action): the gate below is a
 # job-level `if`, which composite actions cannot express. Non-Dependabot PRs
 # skip the whole job instead of failing.
+#
+# Design: GitHub native auto-merge (`gh pr merge --auto`) only waits for
+# REQUIRED checks, and the org intentionally does not require checks on
+# `development`. So this job waits for the PR's checks itself (polling) and
+# merges directly with `gh pr merge` only when everything passed. It needs
+# neither rulesets nor the repository's "Allow auto-merge" setting.
 #
 # The gate uses `github.event.pull_request.user.login` (the PR author) rather
 # than `github.actor`: the actor is whoever triggered the run, so when a human
 # re-runs a Dependabot workflow the actor becomes that human and the job would
 # be skipped, while the PR author stays `dependabot[bot]`.
 #
-# The CALLER workflow must grant `contents: write` and `pull-requests: write`;
-# a called workflow can never hold more permissions than its caller.
+# Permissions: the CALLER workflow must grant `contents: write`,
+# `pull-requests: write`, `checks: read` and `statuses: read`; a called
+# workflow can never hold more permissions than its caller.
 #
-# Optional GitHub App token: when both `app-client-id` and `app-private-key`
-# are passed, a token is minted for the current repository and used instead of
-# GITHUB_TOKEN. An app token (with Workflows: write) can merge PRs that touch
-# `.github/workflows/`, and merges made with it trigger downstream workflows.
-# Because the caller runs on Dependabot-triggered events, the secrets must be
-# stored as Dependabot secrets (org or repo), not only as Actions secrets.
+# Tokens: checks are READ with GITHUB_TOKEN (so a GitHub App needs no
+# Checks/Statuses permissions). When both `app-client-id` and `app-private-key`
+# are passed, an app token is minted (after the wait, installation tokens
+# expire after 1 hour) and used ONLY for the merge: an app token with
+# Workflows: write can merge PRs that touch `.github/workflows/`, and merges
+# made with it trigger downstream workflows. Because the caller runs on
+# Dependabot-triggered events, the secrets must be stored as Dependabot
+# secrets (org or repo), not only as Actions secrets.
 #
-# Safety guards: auto-merge is only enabled when the repository allows it and
-# the base branch has required status checks; otherwise the job warns and exits
-# successfully without merging anything.
+# Self-exclusion: this job's own check run appears on the PR as
+# "<caller job id> / automerge" and belongs to the CALLER's workflow
+# (`github.workflow` inside a reusable workflow is the caller's name). Both
+# are filtered out (workflow name == GITHUB_WORKFLOW, or check name ending in
+# "automerge"), otherwise the job would wait on itself forever.
+#
+# Every non-merge outcome (excluded branch, update type, failing checks,
+# timeout, no checks, moved head, not mergeable) ends with a log line or a
+# `::warning::` and a successful exit; the job never fails for those.
 name: Dependabot auto-merge
 
 on:
@@ -34,7 +49,7 @@ on:
         type: string
         default: 'version-update:semver-minor,version-update:semver-patch'
       merge-method:
-        description: 'Merge method used by auto-merge: squash, merge or rebase.'
+        description: 'Merge method: squash, merge or rebase.'
         type: string
         default: squash
       excluded-branches:
@@ -43,6 +58,23 @@ on:
           auto-merged.
         type: string
         default: 'main,next'
+      checks-timeout-minutes:
+        description: >-
+          Job time budget in minutes (minimum 10). Checks are awaited for this
+          value minus a 5 minute reserve for the merge steps.
+        type: number
+        default: 60
+      poll-interval-seconds:
+        description: 'Seconds between check polls.'
+        type: number
+        default: 30
+      require-checks:
+        description: >-
+          When true, skip (with a warning) if no checks other than this
+          workflow's own appear within a ~2 minute grace period, instead of
+          merging untested code.
+        type: boolean
+        default: true
     secrets:
       app-client-id:
         description: >-
@@ -60,9 +92,19 @@ jobs:
     name: automerge
     runs-on: ubuntu-latest
     if: github.event.pull_request.user.login == 'dependabot[bot]'
+    # GitHub expressions have no arithmetic, so the job limit equals
+    # checks-timeout-minutes and the wait loop stops RESERVE_MINUTES earlier so
+    # the timeout warning is logged and the job still exits successfully.
+    timeout-minutes: ${{ inputs.checks-timeout-minutes }}
+    # A new push (e.g. a Dependabot rebase) cancels the older waiting run.
+    concurrency:
+      group: dependabot-automerge-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     permissions:
       contents: write
       pull-requests: write
+      checks: read
+      statuses: read
     env:
       # Secrets cannot be read in step-level `if:`, so expose presence here.
       HAS_APP: ${{ secrets.app-client-id != '' && secrets.app-private-key != '' }}
@@ -70,6 +112,8 @@ jobs:
       - name: Validate inputs
         env:
           MERGE_METHOD: ${{ inputs.merge-method }}
+          TIMEOUT_MINUTES: ${{ inputs.checks-timeout-minutes }}
+          POLL_INTERVAL: ${{ inputs.poll-interval-seconds }}
         run: |
           case "$MERGE_METHOD" in
             squash|merge|rebase) ;;
@@ -78,16 +122,16 @@ jobs:
               exit 1
               ;;
           esac
-
-      - name: Create GitHub App token
-        id: app-token
-        if: env.HAS_APP == 'true'
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ secrets.app-client-id }}
-          private-key: ${{ secrets.app-private-key }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          case "$TIMEOUT_MINUTES$POLL_INTERVAL" in
+            ''|*[!0-9]*)
+              echo "::error::checks-timeout-minutes and poll-interval-seconds must be positive integers"
+              exit 1
+              ;;
+          esac
+          if [ "$TIMEOUT_MINUTES" -lt 10 ]; then
+            echo "::error::checks-timeout-minutes must be at least 10"
+            exit 1
+          fi
 
       - name: Fetch Dependabot metadata
         id: metadata
@@ -95,16 +139,22 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Enable auto-merge
+      - name: Wait for CI checks
+        id: wait
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
+          # Read-only use: GITHUB_TOKEN so the GitHub App needs no checks scope.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
           ALLOWED_TYPES: ${{ inputs.update-types }}
           EXCLUDED_BRANCHES: ${{ inputs.excluded-branches }}
-          MERGE_METHOD: ${{ inputs.merge-method }}
+          TIMEOUT_MINUTES: ${{ inputs.checks-timeout-minutes }}
+          POLL_INTERVAL: ${{ inputs.poll-interval-seconds }}
+          REQUIRE_CHECKS: ${{ inputs.require-checks }}
+          GRACE_SECONDS: 120
+          RESERVE_MINUTES: 5
         run: |
           # Returns 0 when $1 is an item of the comma-separated list $2.
           in_list() {
@@ -118,48 +168,119 @@ jobs:
             return 1
           }
 
-          if [ "$HAS_APP" = "true" ]; then
-            echo "Using GitHub App token."
-          else
-            echo "Using GITHUB_TOKEN (no GitHub App secrets provided)."
-          fi
+          # Records the decision for the merge step.
+          decide() {
+            echo "merge=$1" >> "$GITHUB_OUTPUT"
+          }
 
           if in_list "$BASE_REF" "$EXCLUDED_BRANCHES"; then
             echo "Skipping: target branch '$BASE_REF' is excluded from auto-merge (excluded-branches: $EXCLUDED_BRANCHES)."
+            decide false
             exit 0
           fi
 
           if ! in_list "$UPDATE_TYPE" "$ALLOWED_TYPES"; then
             echo "Skipping: update type '${UPDATE_TYPE:-unknown}' is not in the allowed list ($ALLOWED_TYPES). Manual review required."
+            decide false
             exit 0
           fi
 
-          # Guard: the repository must allow auto-merge.
-          allow_auto_merge="$(gh api "repos/$REPO" --jq .allow_auto_merge 2>/dev/null || true)"
-          if [ "$allow_auto_merge" != "true" ]; then
-            echo "::warning::Allow auto-merge is disabled for this repository; skipping"
-            exit 0
-          fi
+          # Checks of this workflow itself are excluded (see header).
+          # `gh pr checks` exits non-zero while checks are pending or failed,
+          # so its status is ignored and the JSON is parsed with jq instead.
+          # Buckets: pass/skipping are OK; pending keeps waiting; fail/cancel abort.
+          # shellcheck disable=SC2016
+          jq_others='[.[] | select(.workflow != $wf and (.name | test("(^| / )automerge$") | not))]'
 
-          # Guard: the base branch must require status checks, otherwise
-          # auto-merge would merge immediately without waiting for CI.
-          has_checks=false
-          rules_count="$(gh api "repos/$REPO/rules/branches/$BASE_REF" \
-            --jq '[.[] | select(.type == "required_status_checks")] | length' 2>/dev/null || echo 0)"
-          if [ "${rules_count:-0}" -gt 0 ]; then
-            has_checks=true
-          else
-            # Classic branch protection; 403/404 are tolerated (treated as none).
-            classic_count="$(gh api "repos/$REPO/branches/$BASE_REF/protection/required_status_checks" \
-              --jq '((.contexts // []) | length) + ((.checks // []) | length)' 2>/dev/null || echo 0)"
-            if [ "${classic_count:-0}" -gt 0 ]; then
-              has_checks=true
+          echo "Waiting for checks of $PR_URL at $HEAD_SHA (job budget: ${TIMEOUT_MINUTES}m, waits up to $((TIMEOUT_MINUTES - RESERVE_MINUTES))m, poll: ${POLL_INTERVAL}s, excluding workflow '$GITHUB_WORKFLOW')."
+          timeout_seconds=$(((TIMEOUT_MINUTES - RESERVE_MINUTES) * 60))
+          start=$SECONDS
+          last_log=-1
+
+          while true; do
+            raw="$(gh pr checks "$PR_URL" --json name,state,bucket,workflow 2>/dev/null || true)"
+            if ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$raw"; then
+              raw='[]'
             fi
+            checks="$(jq -c --arg wf "$GITHUB_WORKFLOW" "$jq_others" <<<"$raw")"
+            total="$(jq 'length' <<<"$checks")"
+            pending="$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$checks")"
+            failed="$(jq -r '[.[] | select(.bucket == "fail" or .bucket == "cancel") | "\(.name) (\(.bucket))"] | join(", ")' <<<"$checks")"
+            elapsed=$((SECONDS - start))
+
+            if [ -n "$failed" ]; then
+              echo "::warning::Not merging $PR_URL: failing checks: $failed"
+              decide false
+              exit 0
+            fi
+
+            if [ "$total" -eq 0 ]; then
+              if [ "$elapsed" -ge "$GRACE_SECONDS" ]; then
+                if [ "$REQUIRE_CHECKS" = "true" ]; then
+                  echo "::warning::Not merging $PR_URL: no checks other than this workflow's own after ${GRACE_SECONDS}s (require-checks is true)."
+                  decide false
+                  exit 0
+                fi
+                echo "No checks found after ${GRACE_SECONDS}s and require-checks is false; proceeding to merge."
+                break
+              fi
+            elif [ "$pending" -eq 0 ]; then
+              echo "All $total checks finished without failures:"
+              jq -r '.[] | "  - \(.name): \(.bucket)"' <<<"$checks"
+              break
+            fi
+
+            if [ "$elapsed" -ge "$timeout_seconds" ]; then
+              names="$(jq -r '[.[] | select(.bucket == "pending") | .name] | join(", ")' <<<"$checks")"
+              echo "::warning::Not merging $PR_URL: timed out after $((TIMEOUT_MINUTES - RESERVE_MINUTES))m waiting for: ${names:-checks to appear}"
+              decide false
+              exit 0
+            fi
+
+            if [ "$((elapsed - last_log))" -ge 60 ] || [ "$last_log" -lt 0 ]; then
+              names="$(jq -r '[.[] | select(.bucket == "pending") | .name] | join(", ")' <<<"$checks")"
+              echo "Waiting (${elapsed}s): $pending pending of $total checks (${names:-none registered yet})"
+              last_log=$elapsed
+            fi
+            sleep "$POLL_INTERVAL"
+          done
+
+          decide true
+
+      - name: Create GitHub App token
+        id: app-token
+        if: steps.wait.outputs.merge == 'true' && env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Merge pull request
+        if: steps.wait.outputs.merge == 'true'
+        env:
+          # The app token (if provided) is used only here, for the merge.
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_METHOD: ${{ inputs.merge-method }}
+        run: |
+          if [ "$HAS_APP" = "true" ]; then
+            echo "Using GitHub App token for the merge."
+          else
+            echo "Using GITHUB_TOKEN for the merge (no GitHub App secrets provided)."
           fi
-          if [ "$has_checks" != "true" ]; then
-            echo "::warning::Base branch has no required status checks; auto-merge would merge without waiting for CI; skipping"
+
+          current_sha="$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid 2>/dev/null || true)"
+          if [ "$current_sha" != "$HEAD_SHA" ]; then
+            echo "::warning::Not merging $PR_URL: head moved from $HEAD_SHA to ${current_sha:-unknown}; a newer run handles it."
             exit 0
           fi
 
-          echo "Enabling auto-merge ($MERGE_METHOD) for $PR_URL (update type: $UPDATE_TYPE, base: $BASE_REF)."
-          gh pr merge --auto "--$MERGE_METHOD" "$PR_URL"
+          echo "Merging ($MERGE_METHOD) $PR_URL at $HEAD_SHA."
+          if ! err="$(gh pr merge "--$MERGE_METHOD" --match-head-commit "$HEAD_SHA" "$PR_URL" 2>&1)"; then
+            echo "::warning::Could not merge $PR_URL: $err"
+            exit 0
+          fi
+          echo "Merged $PR_URL."
