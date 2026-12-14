@@ -99,13 +99,13 @@ runs:
         lcov --capture \
           --directory build \
           --output-file build/coverage.info \
-          --ignore-errors mismatch,gcov,source
+          --ignore-errors mismatch,gcov,source,inconsistent,inconsistent
         lcov --remove build/coverage.info \
           '*/build/_deps/*' \
           '*/tests/*' \
           '/usr/*' \
           --output-file build/coverage.info \
-          --ignore-errors unused,empty
+          --ignore-errors unused,empty,inconsistent,inconsistent
         lcov --list build/coverage.info || true
         cp build/coverage.info lcov.info
 
