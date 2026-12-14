@@ -289,7 +289,9 @@ jobs:
 
 ### Dependabot Auto-Merge
 
-Reusable workflow that enables GitHub auto-merge on Dependabot PRs. Place this in the consumer repo as `.github/workflows/dependabot-automerge.yaml`:
+Reusable workflow that enables GitHub auto-merge on Dependabot PRs. Place this in the consumer repo as `.github/workflows/dependabot-automerge.yaml`.
+
+Without a GitHub App (uses `GITHUB_TOKEN`):
 
 ```yaml
 name: Dependabot auto-merge
@@ -302,6 +304,22 @@ jobs:
     uses: layrz-software/layrz-actions/.github/workflows/dependabot-automerge.yaml@v1
 ```
 
+With a GitHub App token:
+
+```yaml
+name: Dependabot auto-merge
+on: pull_request
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  automerge:
+    uses: layrz-software/layrz-actions/.github/workflows/dependabot-automerge.yaml@v1
+    secrets:
+      app-client-id: ${{ secrets.BOT_APP_ID }}
+      app-private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+```
+
 Inputs (all optional):
 
 | Input | Default | Description |
@@ -310,18 +328,38 @@ Inputs (all optional):
 | `merge-method` | `squash` | `squash`, `merge` or `rebase` (validated) |
 | `excluded-branches` | `main,next` | Comma-separated target (base) branches that are never auto-merged |
 
+Secrets (both optional; used only when both are provided):
+
+| Secret | Description |
+|--------|-------------|
+| `app-client-id` | GitHub App **Client ID** (org convention: `BOT_APP_ID`) |
+| `app-private-key` | GitHub App private key (org convention: `BOT_PRIVATE_KEY`) |
+
+When both are set, a token is minted with `actions/create-github-app-token@v3`, scoped to the current repository, and used for the API calls and `gh pr merge --auto`. Otherwise `GITHUB_TOKEN` is used. The log states which token type is used (never the token). Why use an app token:
+
+- It can merge PRs that modify `.github/workflows/` (the app needs **Workflows: write**); `GITHUB_TOKEN` cannot.
+- Merges done with an app token trigger downstream workflows (merges done with `GITHUB_TOKEN` do not).
+
 Behavior:
 
 - The job only runs when the PR author is `dependabot[bot]` (`github.event.pull_request.user.login`, not `github.actor`, so re-runs triggered by a human still work). Other PRs skip the job.
 - Auto-merge is intended for `development`-style branches. PRs targeting `main` or `next` (the default `excluded-branches`) are skipped with a log line and never merged by this workflow.
 - Major updates are never auto-merged by default; they are skipped with a log line.
 
+Safety guards (run before enabling auto-merge; on failure the job emits a `::warning::` and exits successfully, it never fails):
+
+1. **Allow auto-merge** must be enabled on the repository (`allow_auto_merge`), otherwise: `Allow auto-merge is disabled for this repository; skipping`.
+2. The base branch must have at least one `required_status_checks` rule (ruleset via `repos/{repo}/rules/branches/{branch}`) or classic branch protection with required checks (404/403 are tolerated), otherwise: `Base branch has no required status checks; auto-merge would merge without waiting for CI; skipping`.
+
+Because of guard 2 it is safe to install the caller workflow before rulesets are ready: nothing is merged until required checks exist.
+
 Prerequisites:
 
 - The repo setting **Allow auto-merge** must be enabled.
-- The target branch MUST have required status checks (ruleset or branch protection). Otherwise GitHub merges immediately without waiting for CI.
+- The target branch must have required status checks (ruleset or branch protection), see the guards above.
 - The caller must grant `contents: write` and `pull-requests: write` (a called workflow cannot exceed its caller's permissions).
-- `GITHUB_TOKEN` cannot merge PRs that modify `.github/workflows/` files; those stay manual unless you use a PAT or GitHub App token with `workflow` permission.
+- Using the app token: the secrets must exist as **Dependabot secrets** (org or repo), not only Actions secrets, because the caller runs on Dependabot-triggered events. The GitHub App needs **Pull requests: write**, **Contents: write** and **Workflows: write**, and must be installed on the repository.
+- Without the app token, `GITHUB_TOKEN` cannot merge PRs that modify `.github/workflows/`; those stay manual.
 
 ## Versioning
 
