@@ -15,6 +15,10 @@
 # re-runs a Dependabot workflow the actor becomes that human and the job would
 # be skipped, while the PR author stays `dependabot[bot]`.
 #
+# Settle period: "all checks finished" is only accepted once GRACE_SECONDS
+# (120s) have elapsed since the wait started, so checks from other workflows
+# that register late are not missed. Failures still abort immediately.
+#
 # Permissions: the CALLER workflow must grant `contents: write`,
 # `pull-requests: write`, `checks: read` and `statuses: read`; a called
 # workflow can never hold more permissions than its caller.
@@ -196,6 +200,7 @@ jobs:
           timeout_seconds=$(((TIMEOUT_MINUTES - RESERVE_MINUTES) * 60))
           start=$SECONDS
           last_log=-1
+          settle_logged=0
 
           while true; do
             raw="$(gh pr checks "$PR_URL" --json name,state,bucket,workflow 2>/dev/null || true)"
@@ -225,9 +230,18 @@ jobs:
                 break
               fi
             elif [ "$pending" -eq 0 ]; then
-              echo "All $total checks finished without failures:"
-              jq -r '.[] | "  - \(.name): \(.bucket)"' <<<"$checks"
-              break
+              # Settle period: workflows register their checks at different
+              # times, so a fast check finishing first must not count as "all
+              # done" before the others had a chance to appear.
+              if [ "$elapsed" -ge "$GRACE_SECONDS" ]; then
+                echo "All $total checks finished without failures:"
+                jq -r '.[] | "  - \(.name): \(.bucket)"' <<<"$checks"
+                break
+              fi
+              if [ "$settle_logged" -eq 0 ]; then
+                echo "All $total registered checks finished; waiting until the ${GRACE_SECONDS}s settle period ends in case more checks register."
+                settle_logged=1
+              fi
             fi
 
             if [ "$elapsed" -ge "$timeout_seconds" ]; then
