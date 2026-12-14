@@ -38,6 +38,23 @@
 # are filtered out (workflow name == GITHUB_WORKFLOW, or check name ending in
 # "automerge"), otherwise the job would wait on itself forever.
 #
+# Update types: a PR is merged when its update type is in `update-types`, OR
+# when it is a major update (`version-update:semver-major`) of an ecosystem
+# listed in `major-update-ecosystems` (default `github_actions`). Action majors
+# are usually runner/Node runtime bumps with unchanged inputs, and leaving them
+# open blocks the batches behind them. Assumptions behind the rule:
+#   - `fetch-metadata` reports `update-type` for a GROUPED pull request as the
+#     HIGHEST update type among its dependencies, so a group containing a major
+#     is treated as major (the org standard only groups minor and patch, so
+#     majors normally arrive as individual PRs).
+#   - One pull request belongs to a single ecosystem, so the single
+#     `package-ecosystem` output is enough to decide.
+#   - An empty or unexpected ecosystem (metadata could not be determined) never
+#     allows a major: fail safe.
+# Ecosystem matching is exact and case-sensitive on trimmed list items, after
+# normalising `-` to `_` on both sides (`github-actions` matches
+# `github_actions`).
+#
 # Every non-merge outcome (excluded branch, update type, failing checks,
 # timeout, no checks, moved head, not mergeable) ends with a log line or a
 # `::warning::` and a successful exit; the job never fails for those.
@@ -52,6 +69,17 @@ on:
           to auto-merge.
         type: string
         default: 'version-update:semver-minor,version-update:semver-patch'
+      major-update-ecosystems:
+        description: >-
+          Comma-separated Dependabot package ecosystems (as reported by
+          dependabot/fetch-metadata, e.g. github_actions, docker, go_modules)
+          whose MAJOR updates (version-update:semver-major) are auto-merged in
+          addition to the types in update-types. Items are matched exactly and
+          case-sensitively after trimming; '-' and '_' are interchangeable, so
+          github-actions matches github_actions. An empty string disables the
+          rule, so majors are never merged unless listed in update-types.
+        type: string
+        default: github_actions
       merge-method:
         description: 'Merge method: squash, merge or rebase.'
         type: string
@@ -152,7 +180,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          PACKAGE_ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
           ALLOWED_TYPES: ${{ inputs.update-types }}
+          MAJOR_UPDATE_ECOSYSTEMS: ${{ inputs.major-update-ecosystems }}
           EXCLUDED_BRANCHES: ${{ inputs.excluded-branches }}
           TIMEOUT_MINUTES: ${{ inputs.checks-timeout-minutes }}
           POLL_INTERVAL: ${{ inputs.poll-interval-seconds }}
@@ -177,14 +207,41 @@ jobs:
             echo "merge=$1" >> "$GITHUB_OUTPUT"
           }
 
+          # Returns 0 when the update may be auto-merged, logging the rule that
+          # allowed it. Allowed when UPDATE_TYPE is in ALLOWED_TYPES, or when it
+          # is a major update of an ecosystem in MAJOR_UPDATE_ECOSYSTEMS.
+          # For grouped PRs UPDATE_TYPE is the highest type in the group, so a
+          # group containing a major counts as major; a PR has one ecosystem.
+          update_allowed() {
+            if in_list "$UPDATE_TYPE" "$ALLOWED_TYPES"; then
+              echo "Update type '$UPDATE_TYPE' is allowed by update-types."
+              return 0
+            fi
+            if [ "$UPDATE_TYPE" != "version-update:semver-major" ]; then
+              return 1
+            fi
+            # An empty ecosystem must never match (in_list would accept an
+            # empty list item), so fail safe before comparing.
+            if [ -z "$PACKAGE_ECOSYSTEM" ]; then
+              echo "Major update with an unknown package ecosystem: not eligible for major-update-ecosystems (fail safe)."
+              return 1
+            fi
+            # '-' and '_' are interchangeable in ecosystem names.
+            if in_list "${PACKAGE_ECOSYSTEM//-/_}" "${MAJOR_UPDATE_ECOSYSTEMS//-/_}"; then
+              echo "Major update of a $PACKAGE_ECOSYSTEM dependency: allowed by major-update-ecosystems."
+              return 0
+            fi
+            return 1
+          }
+
           if in_list "$BASE_REF" "$EXCLUDED_BRANCHES"; then
             echo "Skipping: target branch '$BASE_REF' is excluded from auto-merge (excluded-branches: $EXCLUDED_BRANCHES)."
             decide false
             exit 0
           fi
 
-          if ! in_list "$UPDATE_TYPE" "$ALLOWED_TYPES"; then
-            echo "Skipping: update type '${UPDATE_TYPE:-unknown}' is not in the allowed list ($ALLOWED_TYPES). Manual review required."
+          if ! update_allowed; then
+            echo "Skipping: update type '${UPDATE_TYPE:-unknown}' for ecosystem '${PACKAGE_ECOSYSTEM:-unknown}' is not allowed (update-types: $ALLOWED_TYPES; major-update-ecosystems: ${MAJOR_UPDATE_ECOSYSTEMS:-none}). Manual review required."
             decide false
             exit 0
           fi
