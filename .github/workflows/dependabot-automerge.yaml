@@ -1,0 +1,96 @@
+# Reusable workflow: enable GitHub auto-merge on Dependabot pull requests.
+#
+# Why a reusable workflow (and not a composite action): the gate below is a
+# job-level `if`, which composite actions cannot express. Non-Dependabot PRs
+# skip the whole job instead of failing.
+#
+# The gate uses `github.event.pull_request.user.login` (the PR author) rather
+# than `github.actor`: the actor is whoever triggered the run, so when a human
+# re-runs a Dependabot workflow the actor becomes that human and the job would
+# be skipped, while the PR author stays `dependabot[bot]`.
+#
+# The CALLER workflow must grant `contents: write` and `pull-requests: write`;
+# a called workflow can never hold more permissions than its caller.
+name: Dependabot auto-merge
+
+on:
+  workflow_call:
+    inputs:
+      update-types:
+        description: >-
+          Comma-separated dependabot/fetch-metadata update-type values allowed
+          to auto-merge.
+        type: string
+        default: 'version-update:semver-minor,version-update:semver-patch'
+      merge-method:
+        description: 'Merge method used by auto-merge: squash, merge or rebase.'
+        type: string
+        default: squash
+      excluded-branches:
+        description: >-
+          Comma-separated list of target (base) branches that are never
+          auto-merged.
+        type: string
+        default: 'main,next'
+
+jobs:
+  automerge:
+    name: automerge
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Validate inputs
+        env:
+          MERGE_METHOD: ${{ inputs.merge-method }}
+        run: |
+          case "$MERGE_METHOD" in
+            squash|merge|rebase) ;;
+            *)
+              echo "::error::Invalid merge-method '$MERGE_METHOD' (allowed: squash, merge, rebase)"
+              exit 1
+              ;;
+          esac
+
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          ALLOWED_TYPES: ${{ inputs.update-types }}
+          EXCLUDED_BRANCHES: ${{ inputs.excluded-branches }}
+          MERGE_METHOD: ${{ inputs.merge-method }}
+        run: |
+          # Returns 0 when $1 is an item of the comma-separated list $2.
+          in_list() {
+            local needle="$1" item
+            local IFS=','
+            for item in $2; do
+              item="${item#"${item%%[![:space:]]*}"}"
+              item="${item%"${item##*[![:space:]]}"}"
+              [ "$item" = "$needle" ] && return 0
+            done
+            return 1
+          }
+
+          if in_list "$BASE_REF" "$EXCLUDED_BRANCHES"; then
+            echo "Skipping: target branch '$BASE_REF' is excluded from auto-merge (excluded-branches: $EXCLUDED_BRANCHES)."
+            exit 0
+          fi
+
+          if ! in_list "$UPDATE_TYPE" "$ALLOWED_TYPES"; then
+            echo "Skipping: update type '${UPDATE_TYPE:-unknown}' is not in the allowed list ($ALLOWED_TYPES). Manual review required."
+            exit 0
+          fi
+
+          echo "Enabling auto-merge ($MERGE_METHOD) for $PR_URL (update type: $UPDATE_TYPE, base: $BASE_REF)."
+          gh pr merge --auto "--$MERGE_METHOD" "$PR_URL"
