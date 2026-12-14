@@ -335,6 +335,7 @@ Behavior:
 2. PRs targeting an excluded branch (`main` and `next` by default) and update types outside `update-types` (major by default) are skipped with a log line.
 3. The job polls `gh pr checks` every `poll-interval-seconds`, logging periodic `Waiting: N pending of M checks (names)` lines.
    - `pass` and `skipping` are OK, `pending` keeps waiting, `fail` or `cancel` stops immediately with a `::warning::` listing the failing checks.
+   - "All checks finished" is only accepted after a 120 second settle period since the wait started, so checks from other workflows that register late are not missed. Failures still stop immediately.
    - The workflow's own check is excluded, otherwise it would wait on itself: entries whose workflow name equals the caller workflow (`github.workflow`) or whose name ends in `automerge` (the reusable job shows up as `<caller job> / automerge`) are ignored.
 4. Before merging, the PR head SHA is re-read. If it moved (for example a Dependabot rebase) the run skips; a newer run handles the new commit. A `concurrency` group per PR also cancels the older waiting run.
 5. The merge is `gh pr merge --<merge-method> --match-head-commit <sha>`. If it fails (conflict, policy) a `::warning::` with the error is logged.
