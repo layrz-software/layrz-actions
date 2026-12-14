@@ -50,6 +50,14 @@ jobs:
 |--------|-------------|---------------|
 | [docker-build](/.github/actions/docker-build) | Platform-specific Docker builds with custom build-args | [README](/.github/actions/docker-build/README.md) |
 
+### Reusable Workflows
+
+| Workflow | Description |
+|----------|-------------|
+| [dependabot-automerge](#dependabot-auto-merge) | Enables GitHub auto-merge on Dependabot minor/patch PRs |
+
+> These are the only reusable workflows (`on: workflow_call`) in this repo; everything else is a composite action. A workflow is required here because the Dependabot gate is a job-level `if`.
+
 ## Usage Examples
 
 ### Python Project with Coverage
@@ -278,6 +286,42 @@ jobs:
       - name: Additional validation
         run: echo "Running additional checks..."
 ```
+
+### Dependabot Auto-Merge
+
+Reusable workflow that enables GitHub auto-merge on Dependabot PRs. Place this in the consumer repo as `.github/workflows/dependabot-automerge.yaml`:
+
+```yaml
+name: Dependabot auto-merge
+on: pull_request
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  automerge:
+    uses: layrz-software/layrz-actions/.github/workflows/dependabot-automerge.yaml@v1
+```
+
+Inputs (all optional):
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `update-types` | `version-update:semver-minor,version-update:semver-patch` | Comma-separated `dependabot/fetch-metadata` update types allowed to auto-merge |
+| `merge-method` | `squash` | `squash`, `merge` or `rebase` (validated) |
+| `excluded-branches` | `main,next` | Comma-separated target (base) branches that are never auto-merged |
+
+Behavior:
+
+- The job only runs when the PR author is `dependabot[bot]` (`github.event.pull_request.user.login`, not `github.actor`, so re-runs triggered by a human still work). Other PRs skip the job.
+- Auto-merge is intended for `development`-style branches. PRs targeting `main` or `next` (the default `excluded-branches`) are skipped with a log line and never merged by this workflow.
+- Major updates are never auto-merged by default; they are skipped with a log line.
+
+Prerequisites:
+
+- The repo setting **Allow auto-merge** must be enabled.
+- The target branch MUST have required status checks (ruleset or branch protection). Otherwise GitHub merges immediately without waiting for CI.
+- The caller must grant `contents: write` and `pull-requests: write` (a called workflow cannot exceed its caller's permissions).
+- `GITHUB_TOKEN` cannot merge PRs that modify `.github/workflows/` files; those stay manual unless you use a PAT or GitHub App token with `workflow` permission.
 
 ## Versioning
 
