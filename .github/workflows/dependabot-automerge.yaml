@@ -24,19 +24,21 @@
 # workflow can never hold more permissions than its caller.
 #
 # Tokens: checks are READ with GITHUB_TOKEN (so a GitHub App needs no
-# Checks/Statuses permissions). When both `app-client-id` and `app-private-key`
-# are passed, an app token is minted (after the wait, installation tokens
-# expire after 1 hour) and used ONLY for the merge: an app token with
+# Checks/Statuses permissions), through the REST API (check runs plus commit
+# statuses of the PR head SHA). `gh pr checks` is not used: it relies on
+# GraphQL, which the restricted token of Dependabot-triggered runs cannot read.
+# When both `app-client-id` and `app-private-key` are passed, an app token is
+# minted (after the wait, installation tokens expire after 1 hour) and used ONLY for the merge: an app token with
 # Workflows: write can merge PRs that touch `.github/workflows/`, and merges
 # made with it trigger downstream workflows. Because the caller runs on
 # Dependabot-triggered events, the secrets must be stored as Dependabot
 # secrets (org or repo), not only as Actions secrets.
 #
 # Self-exclusion: this job's own check run appears on the PR as
-# "<caller job id> / automerge" and belongs to the CALLER's workflow
-# (`github.workflow` inside a reusable workflow is the caller's name). Both
-# are filtered out (workflow name == GITHUB_WORKFLOW, or check name ending in
-# "automerge"), otherwise the job would wait on itself forever.
+# "<caller job id> / automerge". The REST check-runs API carries no workflow
+# name, so any check named "automerge" or ending in " / automerge" is filtered
+# out, otherwise the job would wait on itself forever. Only the latest run of
+# each check name counts, so re-runs do not keep a stale failure alive.
 #
 # Update types: a PR is merged when its update type is in `update-types`, OR
 # when it is a major update (`version-update:semver-major`) of an ecosystem
@@ -57,7 +59,10 @@
 #
 # Every non-merge outcome (excluded branch, update type, failing checks,
 # timeout, no checks, moved head, not mergeable) ends with a log line or a
-# `::warning::` and a successful exit; the job never fails for those.
+# `::warning::` and a successful exit; the job never fails for those. The
+# exception is a broken detection: if GitHub cannot be read (API errors, missing
+# permissions) until the wait budget runs out, the job fails with `::error::`
+# instead of silently not merging.
 name: Dependabot auto-merge
 
 on:
@@ -247,28 +252,94 @@ jobs:
           fi
 
           # Checks of this workflow itself are excluded (see header).
-          # `gh pr checks` exits non-zero while checks are pending or failed,
-          # so its status is ignored and the JSON is parsed with jq instead.
+          # Checks are read through the REST API for the PR head SHA, not with
+          # `gh pr checks`: that command uses GraphQL (statusCheckRollup),
+          # which the restricted token of Dependabot-triggered runs cannot
+          # read, and its failure used to look like "no checks registered".
+          # Check runs need `checks: read`, commit statuses `statuses: read`.
           # Buckets: pass/skipping are OK; pending keeps waiting; fail/cancel abort.
           # shellcheck disable=SC2016
-          jq_others='[.[] | select(.workflow != $wf and (.name | test("(^| / )automerge$") | not))]'
+          jq_runs='
+            group_by(.name) | map(max_by(.id))
+            | map({
+                name,
+                bucket: (
+                  if .status != "completed" then "pending"
+                  elif .conclusion == "success" then "pass"
+                  elif .conclusion == "neutral" or .conclusion == "skipped" then "skipping"
+                  elif .conclusion == "cancelled" then "cancel"
+                  else "fail" end
+                )
+              })'
+          # shellcheck disable=SC2016
+          jq_statuses='
+            map({
+              name: .context,
+              bucket: (
+                if .state == "success" then "pass"
+                elif .state == "pending" then "pending"
+                else "fail" end
+              )
+            })'
+          # shellcheck disable=SC2016
+          jq_exclude='map(select(.name | test("(^| / )automerge$") | not))'
 
-          echo "Waiting for checks of $PR_URL at $HEAD_SHA (job budget: ${TIMEOUT_MINUTES}m, waits up to $((TIMEOUT_MINUTES - RESERVE_MINUTES))m, poll: ${POLL_INTERVAL}s, excluding workflow '$GITHUB_WORKFLOW')."
+          # Reads one paginated REST collection ($1 = endpoint, $2 = jq path of
+          # its items) into a JSON array on stdout. On failure prints the gh
+          # error to stderr and returns non-zero, so nothing is swallowed.
+          api_items() {
+            local out err rc=0 errfile
+            errfile="$(mktemp)"
+            out="$(gh api --paginate "$1" --jq "$2" 2>"$errfile")" || rc=$?
+            err="$(tr '\n' ' ' <"$errfile")"
+            rm -f "$errfile"
+            if [ "$rc" -ne 0 ]; then
+              echo "gh api $1 failed (exit $rc): ${err:-no error output}" >&2
+              return 1
+            fi
+            jq -c -s '.' <<<"$out"
+          }
+
+          # Sets `checks` to a JSON array of {name, bucket} for HEAD_SHA, using
+          # only the latest run of each check name and excluding this
+          # workflow's own check. Returns non-zero (and prints the reason to
+          # stderr) when GitHub could not be read.
+          fetch_checks() {
+            local runs statuses
+            runs="$(api_items "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?per_page=100" '.check_runs[]')" || return 1
+            statuses="$(api_items "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/status?per_page=100" '.statuses[]')" || return 1
+            checks="$(
+              jq -c -n \
+                --argjson runs "$runs" --argjson statuses "$statuses" \
+                "(\$runs | $jq_runs) + (\$statuses | $jq_statuses) | $jq_exclude"
+            )" || return 1
+          }
+
+          echo "Waiting for checks of $PR_URL at $HEAD_SHA (job budget: ${TIMEOUT_MINUTES}m, waits up to $((TIMEOUT_MINUTES - RESERVE_MINUTES))m, poll: ${POLL_INTERVAL}s, excluding this workflow's own checks: '$GITHUB_WORKFLOW' / *automerge)."
           timeout_seconds=$(((TIMEOUT_MINUTES - RESERVE_MINUTES) * 60))
           start=$SECONDS
           last_log=-1
           settle_logged=0
+          read_errors=0
+          checks='[]'
 
           while true; do
-            raw="$(gh pr checks "$PR_URL" --json name,state,bucket,workflow 2>/dev/null || true)"
-            if ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$raw"; then
-              raw='[]'
+            elapsed=$((SECONDS - start))
+            if fetch_checks 2>"${RUNNER_TEMP:-/tmp}/fetch-checks.err"; then
+              read_errors=0
+            else
+              read_errors=$((read_errors + 1))
+              echo "::warning::Could not read checks of $HEAD_SHA (attempt $read_errors, ${elapsed}s): $(cat "${RUNNER_TEMP:-/tmp}/fetch-checks.err")"
+              if [ "$elapsed" -ge "$timeout_seconds" ]; then
+                echo "::error::Could not read the checks of $PR_URL for $((TIMEOUT_MINUTES - RESERVE_MINUTES))m ($read_errors consecutive failures); check that the caller grants 'checks: read' and 'statuses: read'."
+                exit 1
+              fi
+              sleep "$POLL_INTERVAL"
+              continue
             fi
-            checks="$(jq -c --arg wf "$GITHUB_WORKFLOW" "$jq_others" <<<"$raw")"
             total="$(jq 'length' <<<"$checks")"
             pending="$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$checks")"
             failed="$(jq -r '[.[] | select(.bucket == "fail" or .bucket == "cancel") | "\(.name) (\(.bucket))"] | join(", ")' <<<"$checks")"
-            elapsed=$((SECONDS - start))
 
             if [ -n "$failed" ]; then
               echo "::warning::Not merging $PR_URL: failing checks: $failed"
@@ -343,9 +414,12 @@ jobs:
             echo "Using GITHUB_TOKEN for the merge (no GitHub App secrets provided)."
           fi
 
-          current_sha="$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid 2>/dev/null || true)"
+          if ! current_sha="$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid 2>&1)"; then
+            echo "::error::Could not read the current head of $PR_URL: $current_sha"
+            exit 1
+          fi
           if [ "$current_sha" != "$HEAD_SHA" ]; then
-            echo "::warning::Not merging $PR_URL: head moved from $HEAD_SHA to ${current_sha:-unknown}; a newer run handles it."
+            echo "::warning::Not merging $PR_URL: head moved from $HEAD_SHA to $current_sha; a newer run handles it."
             exit 0
           fi
 
