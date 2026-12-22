@@ -264,6 +264,7 @@ CLAUDE.md               # This file
 
 ### Go (check-go)
 - **Linter:** golangci-lint
+- **Tests:** `go test` with the race detector on by default (`run-race: 'false'` to disable)
 - **Coverage formats:** `coverage.out`, `coverage-summary.txt`
 - **Artifact name:** `go-coverage` (default)
 
