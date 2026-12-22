@@ -19,6 +19,10 @@ inputs:
     description: 'Whether to run tests'
     required: false
     default: 'true'
+  run-race:
+    description: 'Whether to run tests with the race detector (requires cgo and a C compiler)'
+    required: false
+    default: 'true'
   exclude-packages:
     description: 'Comma separated list of package path substrings to exclude from coverage (e.g. /cmd/,/examples)'
     required: false
@@ -93,14 +97,19 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       run: |
         EXCLUDE="${{ inputs.exclude-packages }}"
+        GO_TEST=(go test -v -json -coverprofile=coverage.out)
+        if [ "${{ inputs.run-race }}" = "true" ]; then
+          # The race detector needs cgo; 'env' limits the override to go test.
+          GO_TEST=(env CGO_ENABLED=1 "${GO_TEST[@]}" -race)
+        fi
         if [ -n "$EXCLUDE" ]; then
           PKGS=$(go list ./... | tr ',' '\n')
           for pattern in $(echo "$EXCLUDE" | tr ',' ' '); do
             PKGS=$(echo "$PKGS" | grep -v "$pattern")
           done
-          go test -v -json -coverprofile=coverage.out $PKGS > test-results.json
+          "${GO_TEST[@]}" $PKGS > test-results.json
         else
-          go test -v -json -coverprofile=coverage.out ./... > test-results.json
+          "${GO_TEST[@]}" ./... > test-results.json
         fi
         go tool cover -func=coverage.out > coverage-summary.txt
         go install github.com/jandelgado/gcov2lcov@latest
