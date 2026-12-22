@@ -92,6 +92,7 @@ runs:
         version-file: .golangci-lint-version
 
     - name: Run tests
+      id: run-tests
       if: ${{ inputs.run-tests == 'true' }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
@@ -102,21 +103,67 @@ runs:
           # The race detector needs cgo; 'env' limits the override to go test.
           GO_TEST=(env CGO_ENABLED=1 "${GO_TEST[@]}" -race)
         fi
+        # Prints what explains a failed run: build errors, failed or unfinished tests,
+        # package-level output, race traces, panics and non-JSON lines.
+        print_failures() {
+          if command -v jq > /dev/null && jq -Rnj '
+            def key: [.Package // .ImportPath // "", .Test // ""] | tojson;
+            [inputs | . as $line
+              | (try fromjson catch null) as $event
+              | if ($event | type) == "object" then $event else {Output: ($line + "\n")} end]
+            | . as $events
+            | (reduce ($events[] | select(.Action == "pass" or .Action == "skip")) as $e
+                ({}; .[$e | key] = true)) as $ok
+            | (reduce ($events[]
+                | select((.Output // "") | test("WARNING: DATA RACE|^panic: |^fatal error: "))) as $e
+                ({}; .[$e | key] = true)) as $crashed
+            | $events[]
+            | select(.Action != "output"
+                or (($ok[[.Package, ""] | tojson] | not) and (($ok[key] | not) or $crashed[key])))
+            | .Output // empty
+          ' test-results.json; then
+            return 0
+          fi
+          cat test-results.json
+        }
+
+        # Chained with '&&' so a failure propagates even when the caller tests the result.
+        generate_reports() {
+          go tool cover -func=coverage.out > coverage-summary.txt &&
+            go install github.com/jandelgado/gcov2lcov@latest &&
+            gcov2lcov -infile=coverage.out -outfile=lcov.info
+        }
+
+        STATUS=0
         if [ -n "$EXCLUDE" ]; then
           PKGS=$(go list ./... | tr ',' '\n')
           for pattern in $(echo "$EXCLUDE" | tr ',' ' '); do
             PKGS=$(echo "$PKGS" | grep -v "$pattern")
           done
-          "${GO_TEST[@]}" $PKGS > test-results.json
+          "${GO_TEST[@]}" $PKGS > test-results.json || STATUS=$?
         else
-          "${GO_TEST[@]}" ./... > test-results.json
+          "${GO_TEST[@]}" ./... > test-results.json || STATUS=$?
         fi
-        go tool cover -func=coverage.out > coverage-summary.txt
-        go install github.com/jandelgado/gcov2lcov@latest
-        gcov2lcov -infile=coverage.out -outfile=lcov.info
+        # Lets the reporting steps run after a test failure, but not if the tests never ran.
+        echo "tests-ran=true" >> "$GITHUB_OUTPUT"
+
+        if [ "$STATUS" -ne 0 ]; then
+          print_failures || true
+          # The test reporter rejects non-JSON lines; they are already in the log above.
+          if grep '^{' test-results.json > test-results.json.tmp; then
+            echo "has-results=true" >> "$GITHUB_OUTPUT"
+          fi
+          mv test-results.json.tmp test-results.json || true
+          if [ -s coverage.out ]; then
+            generate_reports || echo "::warning::Could not generate coverage reports for the failed test run."
+          fi
+          exit "$STATUS"
+        fi
+        echo "has-results=true" >> "$GITHUB_OUTPUT"
+        generate_reports
 
     - name: Publish test results
-      if: ${{ inputs.run-tests == 'true' }}
+      if: ${{ !cancelled() && steps.run-tests.outputs.has-results == 'true' }}
       uses: dorny/test-reporter@v3
       with:
         name: Unit Tests
@@ -125,7 +172,7 @@ runs:
 
     - name: Set outputs
       id: set-outputs
-      if: ${{ inputs.run-tests == 'true' }}
+      if: ${{ !cancelled() && steps.run-tests.outputs.tests-ran == 'true' }}
       shell: bash
       run: |
         COVERAGE_OUT_PATH="${{ inputs.working-directory }}/coverage.out"
@@ -139,7 +186,7 @@ runs:
 
     - name: Upload coverage artifact
       id: upload-coverage
-      if: ${{ inputs.run-tests == 'true' && inputs.upload-artifact == 'true' }}
+      if: ${{ !cancelled() && steps.run-tests.outputs.tests-ran == 'true' && inputs.upload-artifact == 'true' }}
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}
