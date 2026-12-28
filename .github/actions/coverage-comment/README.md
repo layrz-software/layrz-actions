@@ -21,8 +21,8 @@ Parse coverage files and post a unified coverage report comment to PR.
 | `enable-python` | Enable Python coverage reporting | No | `false` |
 | `enable-go` | Enable Go coverage reporting | No | `false` |
 | `enable-dart` | Enable Dart/Flutter coverage reporting | No | `false` |
-| `python-coverage-path` | Path to Python coverage.json file (must be downloaded first) | No | `python-coverage/coverage.json` |
-| `go-coverage-path` | Path to Go coverage-summary.txt file (must be downloaded first) | No | `go-coverage/coverage-summary.txt` |
+| `python-coverage-path` | Path to Python lcov.info file (must be downloaded first) | No | `python-coverage/lcov.info` |
+| `go-coverage-path` | Path to Go lcov.info file (must be downloaded first) | No | `go-coverage/lcov.info` |
 | `enable-rust` | Enable Rust coverage reporting | No | `false` |
 | `dart-coverage-path` | Path to Dart lcov.info file (must be downloaded first) | No | `flutter-coverage/lcov.info` |
 | `rust-coverage-path` | Path to Rust lcov.info file (from `check-rust`, must be downloaded first) | No | `rust-coverage/lcov.info` |
@@ -37,8 +37,8 @@ This action does not have outputs. It posts a comment directly to the PR.
 1. **Install lcov**: Installs lcov tool if Dart coverage is enabled
 2. **Parse Dart coverage**: Extracts coverage percentage and line counts from lcov.info
 3. **Parse coverage files**: Reads and parses coverage data for enabled languages:
-   - **Python**: Parses coverage.json for percentage and line metrics
-   - **Go**: Extracts total coverage percentage from coverage-summary.txt
+   - **Python**: Parses the `lcov.info` written by `check-python`, counting `DA:` line records
+   - **Go**: Parses the `lcov.info` written by `check-go`, counting `DA:` line records
    - **Dart**: Uses pre-parsed lcov data
    - **Rust**: Parses the `lcov.info` written by `check-rust` (`cargo llvm-cov`), counting `DA:` line records
 4. **Build unified report**: Creates a single markdown table with all coverage metrics

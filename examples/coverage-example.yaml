@@ -22,7 +22,7 @@ jobs:
         if: always()
         with:
           name: python-coverage
-          path: coverage.json
+          path: lcov.info
           retention-days: 1
 
   lint-go:
@@ -36,9 +36,7 @@ jobs:
         if: always()
         with:
           name: go-coverage
-          path: |
-            coverage.out
-            coverage-summary.txt
+          path: lcov.info
           retention-days: 1
 
   # Then, download artifacts and post coverage report
@@ -72,5 +70,5 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           enable-python: true
           enable-go: true
-          python-coverage-path: "python-coverage/coverage.json"
-          go-coverage-path: "go-coverage/coverage-summary.txt"
+          python-coverage-path: "python-coverage/lcov.info"
+          go-coverage-path: "go-coverage/lcov.info"
