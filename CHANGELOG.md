@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Upgrade impact:** `dependabot-automerge` now uses `merge-method: merge` by default instead of `squash`; pass `merge-method: squash` to keep squashing.
+
+### Fixed
+
+- `dependabot-automerge` now fails with an error, instead of passing with a warning and never merging, when the repository does not allow the merge method.
+- The `coverage-comment` documentation and the coverage examples now point Python and Go coverage to `lcov.info`.
+
 ## [1.9.0] - 2026-12-22
 
 ### Added

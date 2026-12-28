@@ -60,9 +60,13 @@
 # Every non-merge outcome (excluded branch, update type, failing checks,
 # timeout, no checks, moved head, not mergeable) ends with a log line or a
 # `::warning::` and a successful exit; the job never fails for those. The
-# exception is a broken detection: if GitHub cannot be read (API errors, missing
-# permissions) until the wait budget runs out, the job fails with `::error::`
-# instead of silently not merging.
+# exceptions are failures that would otherwise repeat silently on every PR, and
+# those fail the job with `::error::`:
+#   - Broken detection: GitHub cannot be read (API errors, missing permissions)
+#     until the wait budget runs out.
+#   - Disallowed merge method: the merge fails and the repository does not allow
+#     `merge-method` (default `merge`). This is detected from the repository
+#     settings, or from GitHub's rejection message when they cannot be read.
 name: Dependabot auto-merge
 
 on:
@@ -86,9 +90,11 @@ on:
         type: string
         default: github_actions
       merge-method:
-        description: 'Merge method: squash, merge or rebase.'
+        description: >-
+          Merge method: merge, squash or rebase. The repository must allow it,
+          otherwise the job fails.
         type: string
-        default: squash
+        default: merge
       excluded-branches:
         description: >-
           Comma-separated list of target (base) branches that are never
@@ -425,6 +431,37 @@ jobs:
 
           echo "Merging ($MERGE_METHOD) $PR_URL at $HEAD_SHA."
           if ! err="$(gh pr merge "--$MERGE_METHOD" --match-head-commit "$HEAD_SHA" "$PR_URL" 2>&1)"; then
+            # Annotations stop at the first newline.
+            err="${err//$'\n'/ }"
+
+            # The repository field, settings label and GitHub rejection message
+            # that correspond to the merge method.
+            case "$MERGE_METHOD" in
+              merge)
+                field=mergeCommitAllowed
+                setting='Allow merge commits'
+                rejection='Merge commits are not allowed on this repository'
+                ;;
+              squash)
+                field=squashMergeAllowed
+                setting='Allow squash merging'
+                rejection='Squash merges are not allowed on this repository'
+                ;;
+              rebase)
+                field=rebaseMergeAllowed
+                setting='Allow rebase merging'
+                rejection='Rebase merges are not allowed on this repository'
+                ;;
+            esac
+
+            # Read only after a failure. An unreadable setting is not proof of
+            # anything, so then only the rejection message counts.
+            allowed="$(gh repo view "$GITHUB_REPOSITORY" --json "$field" --jq ".$field" 2>/dev/null)" || allowed=''
+            if [ "$allowed" = "false" ] || [[ "$err" == *"$rejection"* ]]; then
+              echo "::error::Could not merge $PR_URL: $GITHUB_REPOSITORY does not allow the merge method '$MERGE_METHOD'. Enable '$setting' in the repository under Settings > General > Pull Requests, or pass an allowed merge-method from the caller workflow (the default is 'merge'). gh said: $err"
+              exit 1
+            fi
+
             echo "::warning::Could not merge $PR_URL: $err"
             exit 0
           fi

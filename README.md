@@ -317,7 +317,7 @@ Inputs (all optional):
 |-------|---------|-------------|
 | `update-types` | `version-update:semver-minor,version-update:semver-patch` | Comma-separated `dependabot/fetch-metadata` update types allowed to auto-merge |
 | `major-update-ecosystems` | `github_actions` | Comma-separated Dependabot package ecosystems (as reported by `dependabot/fetch-metadata`, e.g. `github_actions`, `docker`, `go_modules`) whose **major** updates are auto-merged in addition to `update-types`. Matching is exact and case-sensitive on trimmed items; `-` and `_` are interchangeable (`github-actions` matches `github_actions`). Set to `''` to restore the old behavior (majors never merge unless listed in `update-types`) |
-| `merge-method` | `squash` | `squash`, `merge` or `rebase` (validated) |
+| `merge-method` | `merge` | `merge`, `squash` or `rebase` (validated). The repository must allow the method, otherwise the job fails |
 | `excluded-branches` | `main,next` | Comma-separated target (base) branches that are never auto-merged |
 | `checks-timeout-minutes` | `60` | Job time budget in minutes (minimum 10). GitHub expressions cannot do arithmetic, so the job `timeout-minutes` equals this value and checks are awaited for this value minus a 5 minute reserve, so the timeout is reported as a warning instead of a failure |
 | `poll-interval-seconds` | `30` | Seconds between check polls |
@@ -343,9 +343,9 @@ Behavior:
    - "All checks finished" is only accepted after a 120 second settle period since the wait started, so checks from other workflows that register late are not missed. Failures still stop immediately.
    - The workflow's own check is excluded, otherwise it would wait on itself: entries whose workflow name equals the caller workflow (`github.workflow`) or whose name ends in `automerge` (the reusable job shows up as `<caller job> / automerge`) are ignored.
 4. Before merging, the PR head SHA is re-read. If it moved (for example a Dependabot rebase) the run skips; a newer run handles the new commit. A `concurrency` group per PR also cancels the older waiting run.
-5. The merge is `gh pr merge --<merge-method> --match-head-commit <sha>`. If it fails (conflict, policy) a `::warning::` with the error is logged.
+5. The merge is `gh pr merge --<merge-method> --match-head-commit <sha>`. If it fails (conflict, policy) a `::warning::` with the error is logged. The exception is a merge method the repository does not allow: the job fails with an `::error::` naming the method and the setting to change. This is detected from the repository's allowed merge methods, or from GitHub's rejection message when they cannot be read.
 
-Every non-merge outcome (excluded branch, update type, failing checks, timeout, no checks, moved head, not mergeable) ends with a log line or warning and a **successful** job; the job never fails for those. Invalid inputs do fail it.
+Every non-merge outcome (excluded branch, update type, failing checks, timeout, no checks, moved head, not mergeable) ends with a log line or warning and a **successful** job; the job never fails for those. Invalid inputs do fail it, as do checks that can never be read and a merge method the repository does not allow.
 
 Tokens:
 
