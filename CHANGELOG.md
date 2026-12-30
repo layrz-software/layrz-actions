@@ -10,7 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Upgrade impact:** `check-go` and `check-python` now reuse the result of identical code that already passed, restoring and republishing the coverage files; it needs `actions: read`, and on a reused result no toolchain is installed, so later steps in the job must set up their own. Set `reuse-results: 'false'` to turn it off.
-- `reuse-results` and `reuse-retention-days` inputs on `check-go` and `check-python`.
+- **Upgrade impact:** `check-dart` and `check-rust` now reuse the result of identical code that already passed; it needs `actions: read`, the resolved dependency versions are part of the comparison, and on a reused result analysis and tests are skipped (Rust also skips apt packages, `cargo-llvm-cov` and the cargo cache). Set `reuse-results: 'false'` to turn it off.
+- Opt-in result reuse on `check-cpp`, `check-kotlin` and `check-swift` with `reuse-results: 'true'`; a reused result leaves no build outputs or generated files.
+- `reuse-results` and `reuse-retention-days` inputs on all the check actions.
 - `cache` input on `check-go`; set `cache: 'false'` to turn Go caching off.
 
 ### Changed
@@ -20,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Re-running a `check-dart`, `check-rust`, `check-cpp`, `check-kotlin` or `check-swift` job no longer fails when uploading an artifact that the previous attempt already created.
 - On `push`, `check-go` and `check-python` no longer reuse a result while the toolchain cache of the branch is missing, so the next pull request does not start from an empty cache.
 - Re-running a `check-go` or `check-python` job no longer fails when uploading a coverage artifact that the previous attempt already created.
 - `dependabot-automerge` now fails with an error, instead of passing with a warning and never merging, when the repository does not allow the merge method.

@@ -23,7 +23,7 @@ jobs:
 - **No copy-paste** - Update workflows once, all repos benefit
 - **Consistency** - Same CI/CD process across all projects
 - **Artifact outputs** - All check actions output artifact IDs, URLs, and paths
-- **[Result reuse](/.github/actions/shared/README.md)** - `check-go` and `check-python` skip content that already passed (`actions: read`)
+- **[Result reuse](/.github/actions/shared/README.md)** - Check actions skip content that already passed (`actions: read`; opt-in for C++, Kotlin and Swift)
 
 ## Available Actions
 
@@ -37,6 +37,7 @@ jobs:
 | [check-kotlin](/.github/actions/check-kotlin) | Kotlin linting (ktlint) and Gradle unit tests | [README](/.github/actions/check-kotlin/README.md) |
 | [check-swift](/.github/actions/check-swift) | Swift linting (SwiftLint) and XCTest tests | [README](/.github/actions/check-swift/README.md) |
 | [check-rust](/.github/actions/check-rust) | Rust formatting (rustfmt), linting (clippy), tests and optional release build with cargo | [README](/.github/actions/check-rust/README.md) |
+| [check-cpp](/.github/actions/check-cpp) | CMake build, CTest and lcov coverage for C++ | [README](/.github/actions/check-cpp/README.md) |
 
 ### Coverage & Changelog
 

@@ -5,6 +5,11 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  actions: read  # lets check-cpp reuse results when reuse-results is true
+  contents: read
+  checks: write  # publishes the test results
+
 jobs:
   lint-cpp:  # ← This will be the check name!
     runs-on: ubuntu-latest

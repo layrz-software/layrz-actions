@@ -109,13 +109,15 @@ architecture).
 | `artifact-name` | Name for the coverage artifact | No | `rust-coverage` |
 | `cache` | Cache `~/.cargo` and `target/` with `Swatinem/rust-cache@v2` | No | `true` |
 | `cache-key` | Extra suffix for the cache key, to separate caches of different jobs | No | `` |
+| `reuse-results` | Whether to skip the checks when identical code already passed them (needs `actions: read`). Ignored with `run-build: true` | No | `true` |
+| `reuse-retention-days` | Days a successful result can be reused | No | `14` |
 
 ## Outputs
 
 | Output | Description |
 |--------|-------------|
 | `rustc-version` | Version string of the `rustc` compiler that ran the checks |
-| `cache-hit` | Whether the cargo cache was restored (empty when `cache` is `false`) |
+| `cache-hit` | Whether the cargo cache was restored (empty when `cache` is `false`; `false` on a reused result) |
 | `coverage-path` | Path to the `lcov.info` file |
 | `lcov-path` | Path to the `lcov.info` file |
 | `artifact-id` | ID of the uploaded artifact |
@@ -143,6 +145,23 @@ Every check is its own step, so the failing one is obvious in the Actions UI.
 Works on x86_64 and arm64 GitHub-hosted Ubuntu runners. On self-hosted Linux runners it needs
 `rustup` already installed; it skips `apt-get`/`sudo` when `protoc` and the requested packages are
 already present.
+
+## Result reuse
+
+When identical content already passed this check with the same configuration and compiler (`rustc -vV`), the action skips formatting, clippy and tests, republishes `lcov.info` and sets the same outputs. It needs `actions: read` on the job:
+
+```yaml
+permissions:
+  actions: read
+  contents: read
+```
+
+The toolchain is still installed, but apt packages, `cargo-llvm-cov` and the cargo cache are not, so later steps must
+not rely on them or on `target/`. With `run-build: 'true'` the action always runs in full. On `push` with
+`cache: 'true'` a result is reused only once the cargo cache is saved.
+
+Without the permission, or on any problem, the checks run as usual. Read the
+[design and trust model](../shared/README.md) before relying on it for branch protection.
 
 ## Rust Concepts Used Here
 

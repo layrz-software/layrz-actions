@@ -27,6 +27,8 @@ Run Flutter analyze and tests with coverage reporting.
 | `pub-dry-run` | Whether to run `flutter pub publish --dry-run` | No | `false` |
 | `ignore-publish-advisories` | When `true`, ignore three known-benign publish advisories (pre-release dependency, dartbug.com analyzer quirk, git-source); when `false`, any advisory fails the dry-run (strict). Only takes effect when `pub-dry-run` is `true` | No | `false` |
 | `ignore-missing-metadata-files` | When `true`, ignore the blocking "Please add a README.md" and "Please add a CHANGELOG.md" issues from the publish dry-run. Use for internal monorepo packages that are never published and intentionally omit those files. Only takes effect when `pub-dry-run` is `true`, and is independent of `ignore-publish-advisories` | No | `false` |
+| `reuse-results` | Whether to skip the checks when identical code already passed them (needs `actions: read`) | No | `true` |
+| `reuse-retention-days` | Days a successful result can be reused | No | `14` |
 
 ## Outputs
 
@@ -46,6 +48,27 @@ Run Flutter analyze and tests with coverage reporting.
 5. **Publish test results**: Uses test-reporter to display test results in the UI
 6. **Upload coverage artifact**: Uploads the lcov.info file as an artifact (retention: 1 day)
 7. **Run flutter pub get with --dry-run** *(optional, `pub-dry-run: true`)*: Runs `flutter pub publish --dry-run` and evaluates its output; `ignore-publish-advisories` and `ignore-missing-metadata-files` each relax a different, independent set of blocking issues
+
+## Result reuse
+
+When identical content already passed this check with the same configuration, the action skips `flutter analyze` and `flutter test`, republishes the coverage artifact and sets the same outputs. It needs `actions: read` on the job:
+
+```yaml
+permissions:
+  actions: read
+  contents: read
+  checks: write  # the test report
+```
+
+Flutter setup, `flutter pub get` and the publish dry-run always run.
+
+The resolved dependencies are part of the identity, also when `pubspec.lock` is not committed: the lock file pub used
+(the one at the workspace root in a pub workspace) and any other lock file under `working-directory`, such as the one
+of `example/`. A newer resolution therefore runs the checks again. When that lock file cannot be determined inside the
+checkout, the checks run in full and nothing is stored.
+
+Without the permission, or on any problem, the checks run as usual. Read the
+[design and trust model](../shared/README.md) before relying on it for branch protection.
 
 ## Full Examples
 

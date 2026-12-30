@@ -32,6 +32,8 @@ Run Kotlin linting (ktlint) and Gradle unit tests for Android with optional JaCo
 | `test-results-path` | Relative path to test results directory (from working-directory) | No | `build/test-results` |
 | `coverage-path` | Path to the JaCoCo XML report, relative to working-directory; empty disables coverage upload | No | `` |
 | `coverage-artifact-name` | Name for the coverage artifact | No | `kotlin-coverage` |
+| `reuse-results` | Whether to skip the checks when identical code already passed them (needs `actions: read`). Opt-in, see Result reuse | No | `false` |
+| `reuse-retention-days` | Days a successful result can be reused | No | `14` |
 
 ## Notes on Path Normalization
 
@@ -106,6 +108,26 @@ For Flutter plugins, the Gradle wrapper files (gradlew, gradlew.bat, gradle-wrap
 When `flutter-version` is set, the action runs `flutter pub get && flutter build apk --config-only` to generate the Gradle wrapper and `local.properties` before running Gradle tests. If `flutter-version` is empty and the gradlew file is missing, the action will fail with a clear error message.
 
 **Alternatively**, if you prefer not to use Flutter, commit the gradle wrapper files to your repository.
+
+## Result reuse
+
+Off by default; set `reuse-results: 'true'` to turn it on. When identical content already passed this check with the same configuration, the action skips Flutter, ktlint and Gradle, republishes the test results and coverage and sets the same outputs. It needs `actions: read` on the job:
+
+```yaml
+permissions:
+  actions: read
+  contents: read
+  checks: write  # the test report
+```
+
+It is opt-in because a reused run leaves no `build/` outputs or generated files: later steps in the same job that need
+them would fail. On `push`, Flutter and Java are still set up, and a result is reused only once the Gradle and `~/.m2`
+caches are saved, so a lint-only job (`run-tests: 'false'`) normally runs in full there. The whole `test-results-path`
+directory is stored; wildcards in `coverage-path` are not expanded and make the result not reusable. The Java patch
+version is not part of the identity.
+
+Without the permission, or on any problem, the checks run as usual. Read the
+[design and trust model](../shared/README.md) before relying on it for branch protection.
 
 ## Full Examples
 

@@ -37,6 +37,8 @@ Run SwiftLint linting and XCTest tests for iOS with optional lcov coverage repor
 | `run-coverage` | Whether to export coverage to lcov | No | `true` |
 | `coverage-artifact-name` | Name for the coverage artifact | No | `swift-coverage` |
 | `coverage-include-pattern` | Only source paths matching this substring are kept in the lcov output; empty keeps everything | No | `` |
+| `reuse-results` | Whether to skip the checks when identical code already passed them (needs `actions: read`). Opt-in, see Result reuse | No | `false` |
+| `reuse-retention-days` | Days a successful result can be reused | No | `14` |
 
 ## Outputs
 
@@ -130,6 +132,25 @@ The action looks for `.swiftlint.yml` in the working directory. If not found, it
 - Generated files (`*.g.swift`)
 - Pods directory
 - Flutter symlinks and dart_tool
+
+## Result reuse
+
+Off by default; set `reuse-results: 'true'` to turn it on. When identical content already passed this check with the same configuration, the action skips CocoaPods, SwiftLint and `xcodebuild`, republishes the test report and coverage and sets the same outputs. It needs `actions: read` on the job:
+
+```yaml
+permissions:
+  actions: read
+  contents: read
+  checks: write  # the test report
+```
+
+It is opt-in because a reused run leaves no `build/`, `Pods/` or generated files: later steps in the same job that
+need them would fail. On `push`, Flutter is still set up (when `flutter-version` is given), and a result is reused only
+once the CocoaPods and Swift package caches are saved. With `run-coverage: 'true'`, a run whose coverage export found
+nothing is not stored. The Xcode version is not part of the identity.
+
+Without the permission, or on any problem, the checks run as usual. Read the
+[design and trust model](../shared/README.md) before relying on it for branch protection.
 
 ## Full Examples
 
