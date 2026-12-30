@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-29
+
 ### Added
 
 - **Upgrade impact:** `check-go` and `check-python` now reuse the result of identical code that already passed, restoring and republishing the coverage files; it needs `actions: read`, and on a reused result no toolchain is installed, so later steps in the job must set up their own. Set `reuse-results: 'false'` to turn it off.
@@ -17,7 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Upgrade impact:** `dependabot-automerge` now uses `merge-method: merge` by default instead of `squash`; pass `merge-method: squash` to keep squashing.
 - `check-go` now restores the most recent compatible Go cache when `go.sum` changes, instead of starting from an empty one; the first run after upgrading is uncached, and workflows should also run on pushes to their base branches.
 
 ### Fixed
@@ -25,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Re-running a `check-dart`, `check-rust`, `check-cpp`, `check-kotlin` or `check-swift` job no longer fails when uploading an artifact that the previous attempt already created.
 - On `push`, `check-go` and `check-python` no longer reuse a result while the toolchain cache of the branch is missing, so the next pull request does not start from an empty cache.
 - Re-running a `check-go` or `check-python` job no longer fails when uploading a coverage artifact that the previous attempt already created.
+
+## [1.10.0] - 2026-12-28
+
+### Changed
+
+- **Upgrade impact:** `dependabot-automerge` now uses `merge-method: merge` by default instead of `squash`; pass `merge-method: squash` to keep squashing.
+
+### Fixed
+
 - `dependabot-automerge` now fails with an error, instead of passing with a warning and never merging, when the repository does not allow the merge method.
 - The `coverage-comment` documentation and the coverage examples now point Python and Go coverage to `lcov.info`.
 
@@ -430,7 +440,9 @@ No changes: this tag points to the same commit as 1.1.0.
 
 - First release, with the `changelog`, `check-dart`, `check-go`, `check-python`, `coverage-comment` and `docker-build` composite actions.
 
-[unreleased]: https://github.com/layrz-software/layrz-actions/compare/v1.9.0...HEAD
+[unreleased]: https://github.com/layrz-software/layrz-actions/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/layrz-software/layrz-actions/compare/v1.10.0...v1.11.0
+[1.10.0]: https://github.com/layrz-software/layrz-actions/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/layrz-software/layrz-actions/compare/v1.8.1...v1.9.0
 [1.8.1]: https://github.com/layrz-software/layrz-actions/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/layrz-software/layrz-actions/compare/v1.7.1...v1.8.0
