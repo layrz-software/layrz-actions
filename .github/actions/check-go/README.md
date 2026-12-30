@@ -26,6 +26,8 @@ Run Go linting and tests with coverage reporting.
 | `exclude-packages` | Comma separated list of package path substrings to exclude from coverage (e.g. `/cmd/,/examples`) | No | `/examples` |
 | `upload-artifact` | Whether to upload coverage artifact | No | `true` |
 | `artifact-name` | Name for the coverage artifact | No | `go-coverage` |
+| `reuse-results` | Skip the checks when identical code already passed them (see [Result reuse](../shared/README.md)) | No | `true` |
+| `reuse-retention-days` | Days a successful result can be reused | No | `14` |
 
 ### Race detection
 
@@ -111,6 +113,13 @@ next, so it grows with dependency updates until the Go version or the runner OS 
 caches are deleted (`gh cache delete`). A cache in regular use never expires by itself: GitHub only
 removes caches not accessed for 7 days, and evicts the least recently used ones when a repository
 exceeds its cache size limit (10 GB by default).
+
+## Result reuse
+
+When identical content already passed this check with the same configuration, the action skips it,
+republishes the coverage artifact and sets the same outputs. It needs `actions: read` on the job and
+installs nothing on a hit, so later steps must set up their own toolchain. Read the
+[design and trust model](../shared/README.md) before relying on it for branch protection.
 
 ## Failure behaviour
 

@@ -9,6 +9,10 @@ on:
   push:
     branches: [ main ]
 
+permissions:
+  actions: read  # lets check-go reuse the result of identical code
+  contents: read
+
 jobs:
   lint-go:  # ← This will be the check name!
     runs-on: ubuntu-latest

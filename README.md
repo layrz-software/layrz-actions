@@ -23,6 +23,7 @@ jobs:
 - **No copy-paste** - Update workflows once, all repos benefit
 - **Consistency** - Same CI/CD process across all projects
 - **Artifact outputs** - All check actions output artifact IDs, URLs, and paths
+- **[Result reuse](/.github/actions/shared/README.md)** - `check-go` and `check-python` skip content that already passed (`actions: read`)
 
 ## Available Actions
 

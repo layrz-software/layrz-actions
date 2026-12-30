@@ -143,6 +143,20 @@ jobs:
 - Prevents tag confusion between platform-specific and manifest tags
 - Allows intermediate images to be referenced consistently
 
+### 6. Result Reuse Inside the Check Actions
+
+**Decision:** `check-go` and `check-python` skip content that already passed, through
+`.github/actions/shared/reuse.py`, so consumer workflows stay unchanged.
+
+**Rules:**
+- The proof is an artifact named by the identity (tree, action files, inputs, matrix, workflow, job,
+  runner). The trust checks and their limits are in `shared/README.md`; do not loosen them.
+- The script never fails a job: every problem is a miss.
+- A new step in these actions needs `steps.reuse.outputs.hit != 'true'`; a new result file must be
+  added to both `RESULT_FILES` lists.
+- A new input is part of the identity unless it is added to `IGNORED_INPUTS`.
+- Test with `python3 -m unittest discover -s tests/reuse`.
+
 ## Versioning Strategy
 
 ### Movable vs. Fixed Tags

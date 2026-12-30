@@ -5,6 +5,10 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  actions: read  # lets check-python reuse the result of identical code
+  contents: read
+
 jobs:
   lint-python:  # ← This will be the check name!
     runs-on: ubuntu-latest
@@ -15,12 +19,3 @@ jobs:
         with:
           run-tests: true
           coverage-library: "mypackage"
-
-      # Upload coverage artifact (if needed for coverage report)
-      - name: Upload coverage
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: python-coverage
-          path: lcov.info
-          retention-days: 1

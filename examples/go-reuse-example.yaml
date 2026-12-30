@@ -1,0 +1,60 @@
+# Example: Go checks and coverage that reuse the result of identical code.
+# Pull request only: after a pull request passes, the next hop of the same content
+# (for example development -> next -> main) skips the checks and republishes the coverage.
+# The only requirement is 'actions: read' on the job that runs check-go.
+name: Checks
+
+on:
+  pull_request:
+    branches: [ main, next, development ]
+    types: [ opened, synchronize, reopened, ready_for_review ]
+
+jobs:
+
+  lint-go:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read  # lets check-go find a reusable result
+      contents: read
+      pull-requests: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: goldenm-software/layrz-actions/.github/actions/check-go@v1
+        with:
+          go-version: '1.27.4'
+          run-tests: true
+          artifact-name: coverage-${{ github.run_id }}
+
+      # Steps after check-go must set up their own toolchain: on a reused result
+      # check-go installs no Go, downloads no modules and generates no file.
+
+  coverage:
+    needs: [ lint-go ]
+    if: always() && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-${{ github.run_id }}
+          path: coverage
+
+      - uses: goldenm-software/layrz-actions/.github/actions/coverage-comment@v1
+        with:
+          enable-go: 'true'
+          go-coverage-path: coverage/lcov.info
+
+      - uses: goldenm-software/layrz-actions/.github/actions/coverage-check@v1
+        with:
+          enable-go: 'true'
+          go-coverage-path: coverage/lcov.info
+          threshold: '80'

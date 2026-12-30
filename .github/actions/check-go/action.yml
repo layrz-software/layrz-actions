@@ -39,6 +39,14 @@ inputs:
     description: 'Name for the coverage artifact'
     required: false
     default: 'go-coverage'
+  reuse-results:
+    description: 'Whether to skip the checks when identical code already passed them (needs the actions: read permission)'
+    required: false
+    default: 'true'
+  reuse-retention-days:
+    description: 'Days a successful result can be reused'
+    required: false
+    default: '14'
 
 outputs:
   coverage-out-path:
@@ -63,7 +71,27 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    - name: Look for a reusable result
+      id: reuse
+      if: ${{ inputs.reuse-results == 'true' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        ACTION_NAME: check-go
+        ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ github.token }}
+        INPUTS: ${{ toJSON(inputs) }}
+        MATRIX: ${{ toJSON(matrix) }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        RESULT_FILES: |
+          coverage.out
+          coverage-summary.txt
+          lcov.info
+          test-results.json
+      run: python3 -I "$GITHUB_ACTION_PATH/../shared/reuse.py" lookup
+
     - name: Setup Go
+      if: ${{ steps.reuse.outputs.hit != 'true' }}
       uses: actions/setup-go@v7
       with:
         go-version: ${{ inputs.go-version }}
@@ -72,7 +100,7 @@ runs:
 
     - name: Compute Go cache key
       id: go-cache-key
-      if: ${{ inputs.cache == 'true' }}
+      if: ${{ steps.reuse.outputs.hit != 'true' && inputs.cache == 'true' }}
       shell: bash
       env:
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
@@ -82,7 +110,7 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/bin/cache-key.sh"
 
     - name: Cache Go build and module caches
-      if: ${{ inputs.cache == 'true' }}
+      if: ${{ steps.reuse.outputs.hit != 'true' && inputs.cache == 'true' }}
       uses: actions/cache@v6
       with:
         path: |
@@ -93,6 +121,7 @@ runs:
           ${{ steps.go-cache-key.outputs.restore-key }}
 
     - name: Ensure golangci-lint version file
+      if: ${{ steps.reuse.outputs.hit != 'true' }}
       shell: bash
       run: |
         set -e
@@ -113,6 +142,7 @@ runs:
         fi
 
     - name: Run linter
+      if: ${{ steps.reuse.outputs.hit != 'true' }}
       uses: golangci/golangci-lint-action@v9
       with:
         working-directory: ${{ inputs.working-directory }}
@@ -120,7 +150,7 @@ runs:
 
     - name: Run tests
       id: run-tests
-      if: ${{ inputs.run-tests == 'true' }}
+      if: ${{ steps.reuse.outputs.hit != 'true' && inputs.run-tests == 'true' }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: |
@@ -190,7 +220,7 @@ runs:
         generate_reports
 
     - name: Publish test results
-      if: ${{ !cancelled() && steps.run-tests.outputs.has-results == 'true' }}
+      if: ${{ !cancelled() && (steps.run-tests.outputs.has-results == 'true' || (steps.reuse.outputs.hit == 'true' && inputs.run-tests == 'true')) }}
       uses: dorny/test-reporter@v3
       with:
         name: Unit Tests
@@ -199,7 +229,7 @@ runs:
 
     - name: Set outputs
       id: set-outputs
-      if: ${{ !cancelled() && steps.run-tests.outputs.tests-ran == 'true' }}
+      if: ${{ !cancelled() && (steps.run-tests.outputs.tests-ran == 'true' || (steps.reuse.outputs.hit == 'true' && inputs.run-tests == 'true')) }}
       shell: bash
       run: |
         COVERAGE_OUT_PATH="${{ inputs.working-directory }}/coverage.out"
@@ -213,13 +243,41 @@ runs:
 
     - name: Upload coverage artifact
       id: upload-coverage
-      if: ${{ !cancelled() && steps.run-tests.outputs.tests-ran == 'true' && inputs.upload-artifact == 'true' }}
+      if: ${{ !cancelled() && (steps.run-tests.outputs.tests-ran == 'true' || (steps.reuse.outputs.hit == 'true' && inputs.run-tests == 'true')) && inputs.upload-artifact == 'true' }}
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}
+        overwrite: ${{ github.run_attempt != '1' }}
         path: |
           ${{ inputs.working-directory }}/coverage.out
           ${{ inputs.working-directory }}/coverage-summary.txt
           ${{ inputs.working-directory }}/lcov.info
           ${{ inputs.working-directory }}/test-results.json
         retention-days: 1
+
+    - name: Pack the result for reuse
+      id: reuse-pack
+      if: ${{ steps.reuse.outputs.store == 'true' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        IDENTITY: ${{ steps.reuse.outputs.identity }}
+        INPUTS: ${{ toJSON(inputs) }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        RESULT_FILES: |
+          coverage.out
+          coverage-summary.txt
+          lcov.info
+          test-results.json
+      run: python3 -I "$GITHUB_ACTION_PATH/../shared/reuse.py" pack
+
+    # Independent of 'upload-artifact': this is the proof later runs look for.
+    - name: Store the result for reuse
+      if: ${{ steps.reuse-pack.outputs.path != '' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.reuse.outputs.name }}
+        path: ${{ steps.reuse-pack.outputs.path }}
+        retention-days: ${{ inputs.reuse-retention-days }}
+        overwrite: true

@@ -25,6 +25,8 @@ Run Python linting, type checking, and tests with UV and Ruff.
 | `coverage-library` | Library to measure coverage for | No | `` |
 | `upload-artifact` | Whether to upload coverage artifact | No | `true` |
 | `artifact-name` | Name for the coverage artifact | No | `python-coverage` |
+| `reuse-results` | Skip the checks when identical code already passed them (see [Result reuse](../shared/README.md)) | No | `true` |
+| `reuse-retention-days` | Days a successful result can be reused | No | `14` |
 
 ## Outputs
 
@@ -42,6 +44,13 @@ Run Python linting, type checking, and tests with UV and Ruff.
 4. **Run type checks**: Optionally runs `uv run ty check` for type validation
 5. **Run tests with coverage**: Optionally executes pytest with coverage reporting
 6. **Upload coverage artifact**: Uploads the coverage.json file as an artifact (retention: 1 day)
+
+## Result reuse
+
+When identical content already passed this check with the same configuration, the action skips it,
+republishes the coverage artifact and sets the same outputs. It needs `actions: read` on the job and
+installs nothing on a hit, so later steps must set up their own toolchain. Read the
+[design and trust model](../shared/README.md) before relying on it for branch protection.
 
 ## Full Examples
 
