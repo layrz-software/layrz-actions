@@ -4,6 +4,10 @@
 on:
   pull_request:
     branches: [ main ]
+  # Saves the Go cache on the base branch, where every pull request can read it.
+  # Guard pull-request-only jobs with: if: ${{ github.event_name == 'pull_request' }}
+  push:
+    branches: [ main ]
 
 jobs:
   lint-go:  # ← This will be the check name!
@@ -15,12 +19,3 @@ jobs:
         with:
           go-version: "1.25.5"
           run-tests: true
-
-      # Upload coverage artifact (if needed for coverage report)
-      - name: Upload coverage
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: go-coverage
-          path: lcov.info
-          retention-days: 1

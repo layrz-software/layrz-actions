@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `cache` input on `check-go`; set `cache: 'false'` to turn Go caching off.
+
 ### Changed
 
 - **Upgrade impact:** `dependabot-automerge` now uses `merge-method: merge` by default instead of `squash`; pass `merge-method: squash` to keep squashing.
+- `check-go` now restores the most recent compatible Go cache when `go.sum` changes, instead of starting from an empty one; the first run after upgrading is uncached, and workflows should also run on pushes to their base branches.
 
 ### Fixed
 

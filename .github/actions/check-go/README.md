@@ -19,7 +19,8 @@ Run Go linting and tests with coverage reporting.
 |-------|-------------|----------|---------|
 | `working-directory` | Directory to run Go commands in | No | `.` |
 | `go-version` | Go version to use | No | `1.26.2` |
-| `go-cache-dependency-path` | Dependency path for Go cache | No | `go.sum` |
+| `go-cache-dependency-path` | Files or globs hashed into the cache key, one per line, relative to `working-directory` (lines after the first may also be relative to the repository root) | No | `go.sum` |
+| `cache` | Whether to cache the Go build and module caches | No | `true` |
 | `run-tests` | Whether to run tests | No | `true` |
 | `run-race` | Whether to run tests with the race detector | No | `true` |
 | `exclude-packages` | Comma separated list of package path substrings to exclude from coverage (e.g. `/cmd/,/examples`) | No | `/examples` |
@@ -32,6 +33,84 @@ Tests run with `-race` by default. The race detector needs cgo, so the action se
 for `go test` only, and the runner needs a C compiler. Standard GitHub Ubuntu runners have one;
 slim self-hosted runners may not. Race detection makes tests slower and more memory hungry. Disable
 it with `run-race: 'false'`.
+
+## Caching
+
+The action stores `go env GOCACHE` and `go env GOMODCACHE` with `actions/cache`. The key is:
+
+```
+check-go-<os>-<image os>-<arch>-<go version>-<race|norace|notest>-<dependency hash>
+```
+
+When the dependency files change, the newest cache that matches everything but the hash is restored,
+so only what changed is downloaded and compiled. A new Go version, runner OS image (for example
+`ubuntu24` to `ubuntu26`), architecture or race setting starts from an empty cache. `notest` is used when `run-tests` is `'false'`. A module
+without `go.sum` uses `nosum` as its hash. A cache is saved only when the job succeeds and the exact
+key did not exist yet.
+
+The runner image version is not part of the key. Go puts the C compiler's identity in its cgo build
+IDs, so a new compiler rebuilds what it must, but **changes to system C libraries or headers are not
+detected**. If a cgo build looks stale, set `cache: 'false'` to bypass the cache, and bump the Go
+version or delete the repository's caches to start a fresh one.
+
+`golangci-lint-action` caches its own analysis cache separately; `cache: 'false'` does not affect it.
+
+### Run the workflow on the base branches too
+
+GitHub scopes caches by branch. A run can read caches created on its own ref, on the base branch of
+its pull request and on the default branch. A cache saved by a pull request run belongs to
+`refs/pull/<number>/merge`, so **other pull requests cannot read it**. If the workflow only runs on
+`pull_request`, the first run of every pull request starts from an empty cache.
+
+Run it on pushes to the base branches as well, and guard the jobs that only make sense on a pull
+request:
+
+```yaml
+on:
+  pull_request:
+    branches: [ main, development ]
+  push:
+    branches: [ main, development ]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  checks-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: goldenm-software/layrz-actions/.github/actions/check-go@v1
+        with:
+          upload-artifact: ${{ github.event_name == 'pull_request' }}
+
+  coverage:
+    if: ${{ github.event_name == 'pull_request' }}
+    needs: checks-go
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-coverage
+
+      - uses: goldenm-software/layrz-actions/.github/actions/coverage-comment@v1
+        with:
+          enable-go: 'true'
+          go-coverage-path: lcov.info
+```
+
+### Size and growth
+
+Go removes build cache entries that have not been used for about 5 days. It never prunes the module
+cache, so module versions that are no longer required are carried over from one restored cache to the
+next, so it grows with dependency updates until the Go version or the runner OS image changes, or the
+caches are deleted (`gh cache delete`). A cache in regular use never expires by itself: GitHub only
+removes caches not accessed for 7 days, and evicts the least recently used ones when a repository
+exceeds its cache size limit (10 GB by default).
 
 ## Failure behaviour
 
@@ -57,7 +136,7 @@ failure). They are not produced when the job is cancelled or when the tests neve
 
 ## What It Does
 
-1. **Setup Go**: Configures Go environment with version-specific caching
+1. **Setup Go**: Installs Go and restores the build and module caches (see [Caching](#caching))
 2. **Ensure golangci-lint version file**: Guarantees `<working-directory>/.golangci-lint-version`
    exists before linting
 3. **Run linter**: Executes golangci-lint for code quality checks

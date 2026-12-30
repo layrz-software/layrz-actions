@@ -15,6 +15,10 @@ inputs:
     description: 'Dependency path for Go cache'
     required: false
     default: 'go.sum'
+  cache:
+    description: 'Whether to cache the Go build and module caches'
+    required: false
+    default: 'true'
   run-tests:
     description: 'Whether to run tests'
     required: false
@@ -63,7 +67,30 @@ runs:
       uses: actions/setup-go@v7
       with:
         go-version: ${{ inputs.go-version }}
-        cache-dependency-path: ${{ inputs.working-directory }}/${{ inputs.go-cache-dependency-path }}
+        # setup-go only restores on an exact key; the steps below add restore-keys.
+        cache: false
+
+    - name: Compute Go cache key
+      id: go-cache-key
+      if: ${{ inputs.cache == 'true' }}
+      shell: bash
+      env:
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        DEPENDENCY_PATHS: ${{ inputs.go-cache-dependency-path }}
+        RUN_RACE: ${{ inputs.run-race }}
+        RUN_TESTS: ${{ inputs.run-tests }}
+      run: bash "$GITHUB_ACTION_PATH/bin/cache-key.sh"
+
+    - name: Cache Go build and module caches
+      if: ${{ inputs.cache == 'true' }}
+      uses: actions/cache@v6
+      with:
+        path: |
+          ${{ steps.go-cache-key.outputs.gocache }}
+          ${{ steps.go-cache-key.outputs.gomodcache }}
+        key: ${{ steps.go-cache-key.outputs.key }}
+        restore-keys: |
+          ${{ steps.go-cache-key.outputs.restore-key }}
 
     - name: Ensure golangci-lint version file
       shell: bash
