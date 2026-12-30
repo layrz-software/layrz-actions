@@ -47,6 +47,8 @@ Run Python linting, type checking, and tests with UV and Ruff.
 
 ## Result reuse
 
+On `push`, a result is reused only once the uv cache is saved; until then the checks run in full.
+
 When identical content already passed this check with the same configuration, the action skips it,
 republishes the coverage artifact and sets the same outputs. It needs `actions: read` on the job and
 installs nothing on a hit, so later steps must set up their own toolchain. Read the

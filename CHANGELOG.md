@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On `push`, `check-go` and `check-python` no longer reuse a result while the toolchain cache of the branch is missing, so the next pull request does not start from an empty cache.
 - Re-running a `check-go` or `check-python` job no longer fails when uploading a coverage artifact that the previous attempt already created.
 - `dependabot-automerge` now fails with an error, instead of passing with a warning and never merging, when the repository does not allow the merge method.
 - The `coverage-comment` documentation and the coverage examples now point Python and Go coverage to `lcov.info`.

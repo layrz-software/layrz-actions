@@ -215,8 +215,11 @@ def lookup(env, opener=None):
   identity = compute_identity(env, tree)
   name = f"reuse-{env['ACTION_NAME']}-{identity}"
   url = None
+  if env.get('CACHE_MISSING') == 'true':
+    # A full run saves it, so the next push of the same content can skip.
+    log('the toolchain cache of this check is not saved for this branch yet, running the checks')
   # A re-run is an explicit request to run the checks again.
-  if env.get('GITHUB_RUN_ATTEMPT', '1') == '1':
+  elif env.get('GITHUB_RUN_ATTEMPT', '1') == '1':
     try:
       url = search(GitHub(env, opener), env, name, identity, tree)
     except urllib.error.HTTPError as error:

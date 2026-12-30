@@ -116,6 +116,9 @@ exceeds its cache size limit (10 GB by default).
 
 ## Result reuse
 
+On `push` with `cache: 'true'`, a result is reused only once the Go cache for the current key is
+saved; until then the checks run in full, so base branches keep their caches.
+
 When identical content already passed this check with the same configuration, the action skips it,
 republishes the coverage artifact and sets the same outputs. It needs `actions: read` on the job and
 installs nothing on a hit, so later steps must set up their own toolchain. Read the

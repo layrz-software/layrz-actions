@@ -306,6 +306,17 @@ class ReuseTest(unittest.TestCase):
     staging = Path(self.run_command(env, 'pack')[0]['path'])
     self.assertEqual(json.loads((staging / 'marker.json').read_text())['files'], {})
 
+  def test_missing_toolchain_cache_runs_in_full_and_still_stores(self):
+    self.store()
+    env = self.env(self.consumer, GITHUB_EVENT_NAME='push', CACHE_MISSING='true')
+    outputs, log = self.run_command(env, 'lookup')
+    self.assert_miss(outputs)
+    self.assertEqual(outputs['store'], 'true')
+    self.assertIn('cache', log)
+    self.assertEqual(self.api.requests, [])
+    env = self.env(self.consumer, GITHUB_EVENT_NAME='push', CACHE_MISSING='false')
+    self.assertEqual(self.run_command(env, 'lookup')[0]['hit'], 'true')
+
   def test_reruns_and_explicit_events_run_the_checks(self):
     self.store()
     outputs, _ = self.run_command(self.env(self.consumer, GITHUB_RUN_ATTEMPT='2'), 'lookup')

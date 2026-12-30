@@ -38,6 +38,15 @@ without records) is a miss. The feature never fails a job.
 Checks always run, without looking for a result, on events other than `pull_request`, `push` and
 `merge_group` (for example `schedule` or `workflow_dispatch`) and on re-runs (run attempt above 1).
 
+## Pushes and toolchain caches
+
+Pull requests read the Go and uv caches of their base branch, and a skipped run saves none. So on
+`push` a result is only reused when the cache is already saved where that branch can read it (the
+branch itself or the default branch): `check-go` sets up Go and probes its cache key without
+downloading it, `check-python` sets up uv and requires an exact cache hit. Otherwise the checks run
+in full once, which saves it. Any doubt is a full run. This does not apply to `check-go` with
+`cache: 'false'`, nor to pull requests.
+
 ## Which pull requests reuse results
 
 The producing run's **head commit** must hold exactly the content being checked.
@@ -83,14 +92,15 @@ reusable.
 
 ## Later steps in the same job
 
-On a hit the action **installs nothing**. Do not rely on anything a normal run leaves behind:
+On a hit do not rely on anything a normal run leaves behind (on `push` the toolchain itself is
+installed, for the cache check above, but nothing is built or synced):
 
 | | Normal run | Reused result |
 |---|---|---|
 | `check-go` | Go of `go-version` on `PATH`, `GOTOOLCHAIN=local`, filled module and build caches, `gcov2lcov`, `.golangci-lint-version` if the repository has none | None of these. The runner may have another Go. Only the four result files exist |
 | `check-python` | `uv`, the Python interpreter and the synced `.venv` | None of these. Only the three result files exist |
 
-A reused result also saves no Go or uv cache.
+A reused result saves no Go or uv cache.
 
 ## Storage
 

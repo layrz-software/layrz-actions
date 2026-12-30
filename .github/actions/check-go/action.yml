@@ -71,6 +71,40 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    # A skipped run saves no cache, and pull requests read the caches of their base branch. So on
+    # push a result is only reused when the cache is already saved: probe it before the lookup.
+    - name: Setup Go for the cache probe
+      if: ${{ inputs.reuse-results == 'true' && github.event_name == 'push' && inputs.cache == 'true' }}
+      continue-on-error: true
+      uses: actions/setup-go@v7
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    - name: Compute Go cache key for the probe
+      id: probe-key
+      if: ${{ inputs.reuse-results == 'true' && github.event_name == 'push' && inputs.cache == 'true' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        DEPENDENCY_PATHS: ${{ inputs.go-cache-dependency-path }}
+        RUN_RACE: ${{ inputs.run-race }}
+        RUN_TESTS: ${{ inputs.run-tests }}
+      run: bash "$GITHUB_ACTION_PATH/bin/cache-key.sh"
+
+    - name: Probe the Go cache
+      id: cache-probe
+      if: ${{ inputs.reuse-results == 'true' && github.event_name == 'push' && inputs.cache == 'true' && steps.probe-key.outputs.key != '' }}
+      continue-on-error: true
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ steps.probe-key.outputs.gocache }}
+          ${{ steps.probe-key.outputs.gomodcache }}
+        key: ${{ steps.probe-key.outputs.key }}
+        lookup-only: true
+
     - name: Look for a reusable result
       id: reuse
       if: ${{ inputs.reuse-results == 'true' }}
@@ -82,6 +116,7 @@ runs:
         GH_TOKEN: ${{ github.token }}
         INPUTS: ${{ toJSON(inputs) }}
         MATRIX: ${{ toJSON(matrix) }}
+        CACHE_MISSING: ${{ github.event_name == 'push' && inputs.cache == 'true' && steps.cache-probe.outputs.cache-hit != 'true' }}
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         RESULT_FILES: |
           coverage.out
