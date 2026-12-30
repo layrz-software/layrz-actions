@@ -182,3 +182,5 @@ runs:
         path: ${{ steps.reuse-pack.outputs.path }}
         retention-days: ${{ inputs.reuse-retention-days }}
         overwrite: true
+        # Result paths may go through hidden directories.
+        include-hidden-files: true

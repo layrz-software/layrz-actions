@@ -55,6 +55,14 @@ inputs:
     description: 'Name for the coverage artifact'
     required: false
     default: 'kotlin-coverage'
+  reuse-results:
+    description: 'Whether to skip the checks when identical code already passed them (needs the actions: read permission). Opt-in: a reused run leaves no build/ outputs or generated files, so later steps of the job that need them would fail'
+    required: false
+    default: 'false'
+  reuse-retention-days:
+    description: 'Days a successful result can be reused'
+    required: false
+    default: '14'
 
 outputs:
   test-results-path:
@@ -73,8 +81,69 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    # A skipped run saves no cache, and pull requests read the caches of their base branch. So on
+    # push Flutter and Java are set up first (the Gradle cache key hashes files Flutter may
+    # generate), and a result is only reused when the dependency caches are already saved.
+    - name: Setup Flutter before the lookup
+      if: ${{ github.event_name == 'push' && inputs.reuse-results == 'true' && inputs.flutter-version != '' }}
+      uses: flutter-actions/setup-flutter@v4
+      with:
+        channel: stable
+        version: ${{ inputs.flutter-version }}
+        cache: true
+        cache-sdk: true
+
+    - name: Run flutter pub get and materialize gradle wrapper before the lookup
+      if: ${{ github.event_name == 'push' && inputs.reuse-results == 'true' && inputs.flutter-version != '' }}
+      shell: bash
+      working-directory: ${{ inputs.flutter-directory }}
+      run: flutter pub get && flutter build apk --config-only
+
+    - name: Setup Java before the lookup
+      id: java-on-push
+      if: ${{ github.event_name == 'push' && inputs.reuse-results == 'true' }}
+      uses: actions/setup-java@v5
+      with:
+        distribution: 'temurin'
+        java-version: ${{ inputs.java-version }}
+        cache: 'gradle'
+
+    # Projects that resolve nothing into it would otherwise never save the cache probed below.
+    - name: Ensure the local Maven repository exists
+      if: ${{ inputs.reuse-results == 'true' && inputs.run-tests == 'true' }}
+      shell: bash
+      run: mkdir -p "$HOME/.m2/repository"
+
+    - name: Probe the local Maven repository cache
+      id: m2-probe
+      if: ${{ github.event_name == 'push' && inputs.reuse-results == 'true' && inputs.run-tests == 'true' }}
+      continue-on-error: true
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.m2/repository
+        key: ${{ runner.os }}-m2-${{ hashFiles(format('{0}/**/*.gradle*', inputs.working-directory)) }}
+        lookup-only: true
+
+    - name: Look for a reusable result
+      id: reuse
+      if: ${{ inputs.reuse-results == 'true' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        ACTION_NAME: check-kotlin
+        ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ github.token }}
+        INPUTS: ${{ toJSON(inputs) }}
+        MATRIX: ${{ toJSON(matrix) }}
+        CACHE_MISSING: ${{ github.event_name == 'push' && (steps.java-on-push.outputs.cache-hit != 'true' || (inputs.run-tests == 'true' && steps.m2-probe.outputs.cache-hit != 'true')) }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        RESULT_FILES: |
+          ${{ inputs.test-results-path }}/
+          ${{ inputs.coverage-path }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../shared/reuse.py" lookup
+
     - name: Setup Flutter
-      if: ${{ inputs.flutter-version != '' }}
+      if: ${{ (github.event_name != 'push' || inputs.reuse-results != 'true') && steps.reuse.outputs.hit != 'true' && inputs.flutter-version != '' }}
       uses: flutter-actions/setup-flutter@v4
       with:
         channel: stable
@@ -83,12 +152,13 @@ runs:
         cache-sdk: true
 
     - name: Run flutter pub get and materialize gradle wrapper
-      if: ${{ inputs.flutter-version != '' }}
+      if: ${{ (github.event_name != 'push' || inputs.reuse-results != 'true') && steps.reuse.outputs.hit != 'true' && inputs.flutter-version != '' }}
       shell: bash
       working-directory: ${{ inputs.flutter-directory }}
       run: flutter pub get && flutter build apk --config-only
 
     - name: Setup Java
+      if: ${{ (github.event_name != 'push' || inputs.reuse-results != 'true') && steps.reuse.outputs.hit != 'true' }}
       uses: actions/setup-java@v5
       with:
         distribution: 'temurin'
@@ -97,7 +167,7 @@ runs:
 
     - name: Download ktlint CLI
       id: download-ktlint
-      if: ${{ inputs.run-lint == 'true' }}
+      if: ${{ steps.reuse.outputs.hit != 'true' && inputs.run-lint == 'true' }}
       shell: bash
       run: |
         KTLINT_VERSION="${{ inputs.ktlint-version }}"
@@ -107,7 +177,7 @@ runs:
         echo "ktlint-path=${{ runner.temp }}/ktlint" >> $GITHUB_OUTPUT
 
     - name: Run ktlint
-      if: ${{ inputs.run-lint == 'true' }}
+      if: ${{ steps.reuse.outputs.hit != 'true' && inputs.run-lint == 'true' }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: |
@@ -117,7 +187,7 @@ runs:
           --reporter=plain
 
     - name: Cache local Maven repository (Robolectric artifacts)
-      if: ${{ inputs.run-tests == 'true' }}
+      if: ${{ steps.reuse.outputs.hit != 'true' && inputs.run-tests == 'true' }}
       uses: actions/cache@v6
       with:
         path: ~/.m2/repository
@@ -126,7 +196,7 @@ runs:
           ${{ runner.os }}-m2-
 
     - name: Run Gradle tests
-      if: ${{ inputs.run-tests == 'true' }}
+      if: ${{ steps.reuse.outputs.hit != 'true' && inputs.run-tests == 'true' }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: |
@@ -187,6 +257,7 @@ runs:
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.coverage-artifact-name }}
+        overwrite: ${{ github.run_attempt != '1' }}
         path: ${{ steps.normalize-paths.outputs.coverage-path }}
         retention-days: 1
 
@@ -208,5 +279,33 @@ runs:
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}
+        overwrite: ${{ github.run_attempt != '1' }}
         path: ${{ steps.normalize-paths.outputs.test-results-path }}
         retention-days: 1
+
+    - name: Pack the result for reuse
+      id: reuse-pack
+      if: ${{ steps.reuse.outputs.store == 'true' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        IDENTITY: ${{ steps.reuse.outputs.identity }}
+        INPUTS: ${{ toJSON(inputs) }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        RESULT_FILES: |
+          ${{ inputs.test-results-path }}/
+          ${{ inputs.coverage-path }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../shared/reuse.py" pack
+
+    # Independent of 'upload-artifact': this is the proof later runs look for.
+    - name: Store the result for reuse
+      if: ${{ steps.reuse-pack.outputs.path != '' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.reuse.outputs.name }}
+        path: ${{ steps.reuse-pack.outputs.path }}
+        retention-days: ${{ inputs.reuse-retention-days }}
+        overwrite: true
+        # Result paths may go through hidden directories.
+        include-hidden-files: true

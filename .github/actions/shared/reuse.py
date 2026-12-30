@@ -8,12 +8,11 @@ Two commands, both driven by environment variables and both writing to GITHUB_OU
   pack    Copies the result files of a successful run into a directory to upload as the marker.
           Outputs: path.
 
-Every problem is a miss: the script never fails the job. See README.md next to this file for
-the design and the trust model.
+Every problem is a miss: the script never fails the job. The handling of the result files is in
+results.py. See README.md next to these files for the design and the trust model.
 """
 
 import hashlib
-import io
 import json
 import os
 import subprocess
@@ -22,19 +21,24 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-import zipfile
 from pathlib import Path
+
+# 'python3 -I' leaves the script's directory off the path; only that directory is added back.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import results  # noqa: E402
 
 SCHEMA = 1
 # Events whose runs may vouch for content; see the trust model in README.md.
 TRUSTED_EVENTS = ('pull_request', 'push', 'merge_group')
 # Inputs that name artifacts or configure this feature, without changing the result of a check.
-IGNORED_INPUTS = ('artifact-name', 'upload-artifact', 'reuse-results', 'reuse-retention-days')
+IGNORED_INPUTS = (
+  'artifact-name', 'coverage-artifact-name', 'upload-artifact', 'reuse-results', 'reuse-retention-days',
+)
 REQUEST_TIMEOUT = 10
 TOTAL_TIMEOUT = 60
 MAX_CANDIDATES = 5
-MAX_BYTES = 200 * 1024 * 1024
-MANIFEST = 'marker.json'
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -61,7 +65,7 @@ class GitHub:
       chunks, size = [], 0
       while chunk := response.read(65536):
         size += len(chunk)
-        if size > MAX_BYTES or time.monotonic() > self.deadline:
+        if size > results.MAX_BYTES or time.monotonic() > self.deadline:
           raise TimeoutError('the download is too large or too slow')
         chunks.append(chunk)
     return b''.join(chunks)
@@ -101,25 +105,18 @@ def set_outputs(env, **values):
 
 
 def result_files(env):
-  """Returns the result files of this check, relative to the working directory."""
+  """Returns the result entries of this check; a trailing '/' marks a directory."""
   if json.loads(env['INPUTS']).get('run-tests') != 'true':
     return []
   return [line.strip() for line in env.get('RESULT_FILES', '').splitlines() if line.strip()]
 
 
-def usable(name, content):
-  """Tells whether a result file can stand in for a freshly generated one."""
-  if Path(name).name == 'lcov.info':
-    return b'SF:' in content and b'end_of_record' in content
-  return bool(content)
-
-
 def action_hash(action_path):
-  """Hashes the files of the action and this script, which identifies the action's version."""
+  """Hashes the files of the action and these scripts, which identifies the action's version."""
   digest = hashlib.sha256()
   root = Path(action_path).resolve()
   files = sorted(p for p in root.rglob('*') if p.is_file() and '__pycache__' not in p.parts)
-  for path in [*files, Path(__file__).resolve()]:
+  for path in [*files, Path(__file__).resolve(), Path(results.__file__).resolve()]:
     name = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
     digest.update(f'{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n'.encode())
   return digest.hexdigest()
@@ -146,6 +143,9 @@ def compute_identity(env, tree):
     'job': env.get('GITHUB_JOB'),
     'runner': [env.get('RUNNER_OS'), env.get('RUNNER_ARCH'), env.get('ImageOS')],
   }
+  # Data the action reads at run time, such as a compiler version.
+  if extra := env.get('IDENTITY_EXTRA'):
+    parts['extra'] = extra
   return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -169,26 +169,6 @@ def trusted_run(api, env, artifact, tree):
   return int(source['id'])
 
 
-def restore(data, identity, files, working_directory):
-  """Verifies a marker zip and writes its result files into the working directory."""
-  with zipfile.ZipFile(io.BytesIO(data)) as archive:
-    if sum(entry.file_size for entry in archive.infolist()) > MAX_BYTES:
-      raise ValueError('the marker is too large')
-    manifest = json.loads(archive.read(MANIFEST))
-    if manifest['identity'] != identity or sorted(manifest['files']) != sorted(files):
-      raise ValueError('the marker does not describe this check')
-    # Only the expected names are ever written, whatever else the archive holds.
-    contents = {name: archive.read(f'files/{name}') for name in files}
-  for name, content in contents.items():
-    if hashlib.sha256(content).hexdigest() != manifest['files'][name] or not usable(name, content):
-      raise ValueError(f'{name} is corrupt or unusable')
-  for name, content in contents.items():
-    target = Path(working_directory, name)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.unlink(missing_ok=True)
-    target.write_bytes(content)
-
-
 def search(api, env, name, identity, tree):
   """Restores the newest trusted marker and returns the URL of its run, or None."""
   listing = api.get(f'actions/artifacts?name={name}&per_page=30')
@@ -199,7 +179,7 @@ def search(api, env, name, identity, tree):
       log(f"ignoring untrusted or expired artifact {artifact['id']}")
       continue
     data = api.download(artifact['id'])
-    restore(data, identity, result_files(env), env.get('WORKING_DIRECTORY') or '.')
+    results.restore(env, data, identity, result_files(env))
     return f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
   return None
 
@@ -210,6 +190,10 @@ def lookup(env, opener=None):
   # Other events (schedule, workflow_dispatch, ...) are explicit requests to run the checks.
   if event not in TRUSTED_EVENTS:
     log(f"event '{event}' always runs the checks")
+    return
+  # Declared but empty means the action could not determine it: neither reuse nor store.
+  if 'IDENTITY_EXTRA' in env and not env['IDENTITY_EXTRA'].strip():
+    log('part of the identity of this check is unknown, running the checks')
     return
   tree = checked_out_tree(env)
   identity = compute_identity(env, tree)
@@ -245,23 +229,18 @@ def lookup(env, opener=None):
 
 def pack(env):
   """Runs the 'pack' command."""
-  files = result_files(env)
-  root = Path(env.get('WORKING_DIRECTORY') or '.')
-  contents = {}
-  for name in files:
-    path = root / name
-    content = path.read_bytes() if path.is_file() else b''
-    if not usable(name, content):
-      log(f'not storing this result: {name} is missing or unusable')
-      return
-    contents[name] = content
+  try:
+    contents = results.collect(env, result_files(env))
+  except Exception as error:
+    log(f'not storing this result: {error}')
+    return
   staging = Path(tempfile.mkdtemp(prefix='reuse-', dir=env.get('RUNNER_TEMP')))
   for name, content in contents.items():
     target = staging / 'files' / name
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(content)
   hashes = {name: hashlib.sha256(content).hexdigest() for name, content in contents.items()}
-  (staging / MANIFEST).write_text(json.dumps({'identity': env['IDENTITY'], 'files': hashes}), encoding='utf-8')
+  (staging / results.MANIFEST).write_text(json.dumps({'identity': env['IDENTITY'], 'files': hashes}), encoding='utf-8')
   set_outputs(env, path=staging)
 
 
